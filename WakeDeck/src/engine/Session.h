@@ -14,6 +14,7 @@
 #include <optional>
 
 #include "Explain.h"
+#include "KeepAwake.h"
 #include "ProbeResult.h"
 #include "QtWaker.h"
 #include "ServiceProbe.h"
@@ -90,7 +91,14 @@ struct SessionFactories {
     LauncherFactory launcher = [](QObject* parent) -> Launcher* { return new NoLauncher(parent); };
     // Used only when the check host looks like a Tailscale address; may return nullptr.
     TailscaleReaderFactory tailscale = makeTailscaleReader;
+    // Holds off idle system sleep from start() until the run ends. Empty by
+    // default, so nothing is held (and no test holds a real one); the app and
+    // `connect` set makeSystemKeepAwake.
+    KeepAwakeFactory keepAwake;
 };
+
+// The name of the hold, as `pmset -g assertions` shows it: no host or computer name.
+constexpr const char* kKeepAwakeReason = "WakeDeck: Wake & Connect run in progress";
 
 class Session final : public QObject {
     Q_OBJECT
@@ -164,6 +172,8 @@ private:
     QElapsedTimer wakeClock_;         // started with the first wake request
     QTimer* longerTimer_ = nullptr;   // "Taking longer than usual"
     std::optional<qint64> wakeToReadyMs_;
+    // Held from start() until finish(), whatever the outcome, or until the session is destroyed.
+    std::unique_ptr<KeepAwake> keepAwake_;
 };
 
 // "1st", "2nd", "3rd", "4th", "11th", "21st"

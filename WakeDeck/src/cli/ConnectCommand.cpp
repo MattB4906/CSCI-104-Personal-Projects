@@ -276,6 +276,7 @@ int runConnect(int argc, char** argv, const std::vector<std::string>& args) {
     if (!profileName.isEmpty()) std::cout << "Profile: " << profileName.toStdString() << std::endl;
     SessionFactories factories;
     factories.launcher = makeLauncherFactory(client, config.check.host);
+    factories.keepAwake = makeSystemKeepAwake;  // the Mac stays awake while connect waits
     Session session(config, factories);
     int exitCode = 2;
     QObject::connect(&session, &Session::timelineEvent, &app, [](const TimelineEvent& e) {

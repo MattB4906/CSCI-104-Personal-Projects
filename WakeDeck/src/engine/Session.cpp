@@ -59,6 +59,8 @@ Session::Session(SessionConfig config, SessionFactories factories, QObject* pare
 
 void Session::start() {
     if (state_ != SessionState::Idle) return;
+    // The Mac must not fall asleep while the run waits; the display may.
+    if (factories_.keepAwake) keepAwake_ = factories_.keepAwake(QString::fromLatin1(kKeepAwakeReason));
     elapsed_.start();
     setState(SessionState::Checking);
     // A Tailscale host: first ask Tailscale on this Mac, without blocking. Any
@@ -345,6 +347,7 @@ void Session::onLaunchFinished(bool ok, const QString& summary) {
 void Session::finish(Outcome outcome, const QString& summary) {
     if (finished_) return;
     finished_ = true;
+    keepAwake_.reset();  // let go before anyone hears that the run ended
     if (resendTimer_) resendTimer_->stop();
     if (longerTimer_) longerTimer_->stop();
     const bool good = outcome == Outcome::ReadyWithoutWake || outcome == Outcome::ReadyAfterWake;

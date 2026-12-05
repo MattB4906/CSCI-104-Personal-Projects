@@ -64,6 +64,7 @@ MainWindow::FactoriesFor MainWindow::defaultFactories() {
     return [](const Profile& profile) {
         SessionFactories factories;
         factories.launcher = makeLauncherFactory(profile.client, profile.check.host);
+        factories.keepAwake = makeSystemKeepAwake;  // only a Wake & Connect run asks for it
         return factories;
     };
 }

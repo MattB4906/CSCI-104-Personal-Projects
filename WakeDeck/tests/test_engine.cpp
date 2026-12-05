@@ -338,6 +338,33 @@ QString writeScript(const QTemporaryDir& dir, const QString& name, const QByteAr
     return path;
 }
 
+// A counting stand-in for the system's sleep hold.
+struct AwakeLog {
+    int taken = 0;  // holds created
+    int held = 0;   // holds alive now
+    QStringList reasons;
+};
+
+class CountingKeepAwake final : public KeepAwake {
+public:
+    explicit CountingKeepAwake(std::shared_ptr<AwakeLog> log) : log_(std::move(log)) {
+        ++log_->taken;
+        ++log_->held;
+    }
+    ~CountingKeepAwake() override { --log_->held; }
+
+private:
+    std::shared_ptr<AwakeLog> log_;
+};
+
+SessionFactories withKeepAwake(SessionFactories factories, const std::shared_ptr<AwakeLog>& log) {
+    factories.keepAwake = [log](const QString& reason) -> std::unique_ptr<KeepAwake> {
+        log->reasons << reason;
+        return std::make_unique<CountingKeepAwake>(log);
+    };
+    return factories;
+}
+
 quint16 closedLocalPort() {
     QTcpServer server;
     server.listen(QHostAddress::LocalHost, 0);
@@ -1780,6 +1807,147 @@ private slots:
         QVERIFY(moonlightAppChoices({}, QStringLiteral("192.168.1.10"), QStringLiteral("PC"), &matched).empty());
         QVERIFY(!matched);
         QVERIFY(moonlightAppChoices({}, QString(), QString()).empty());  // matched is optional
+    }
+
+    // ---- Keeping the Mac awake during a run (1.4) ----
+
+    void keepAwakeIsHeldForTheWholeRun_data() {
+        QTest::addColumn<QString>("ending");
+        QTest::newRow("ready without wake") << QStringLiteral("ready without wake");
+        QTest::newRow("ready after wake") << QStringLiteral("ready after wake");
+        QTest::newRow("timeout") << QStringLiteral("timeout");
+        QTest::newRow("timeout after the last Tailscale read") << QStringLiteral("timeout tailscale");
+        QTest::newRow("wake failure") << QStringLiteral("wake failure");
+        QTest::newRow("launch failure") << QStringLiteral("launch failure");
+        QTest::newRow("cancel") << QStringLiteral("cancel");
+        QTest::newRow("Tailscale off") << QStringLiteral("tailscale off");
+    }
+
+    void keepAwakeIsHeldForTheWholeRun() {
+        QFETCH(QString, ending);
+        auto script = std::make_shared<Script>();
+        auto log = std::make_shared<AwakeLog>();
+        SessionConfig config = quickConfig(true);
+        Outcome expected = Outcome::ReadyWithoutWake;
+        script->statuses = {ProbeStatus::Ready};
+        if (ending == QLatin1String("ready after wake")) {
+            script->statuses = {ProbeStatus::TimedOut, ProbeStatus::Ready};
+            expected = Outcome::ReadyAfterWake;
+        } else if (ending == QLatin1String("timeout")) {
+            script->statuses = {ProbeStatus::TimedOut};
+            config.overallTimeoutMs = 60;
+            expected = Outcome::TimedOut;
+        } else if (ending == QLatin1String("timeout tailscale")) {
+            config = tailscaleConfig();
+            config.overallTimeoutMs = 60;
+            script->statuses = {ProbeStatus::TimedOut};
+            script->tailscale = {tailscaleWithPc(false), tailscaleWithPc(true)};
+            script->lateReadMs = 150;  // the last read is still under way when the time is up
+            expected = Outcome::TimedOut;
+        } else if (ending == QLatin1String("wake failure")) {
+            script->statuses = {ProbeStatus::TimedOut};
+            script->wakeOk = false;
+            expected = Outcome::WakeFailed;
+        } else if (ending == QLatin1String("launch failure")) {
+            script->launchOk = false;
+            expected = Outcome::LaunchFailed;
+        } else if (ending == QLatin1String("cancel")) {
+            script->statuses = {ProbeStatus::TimedOut};
+            config.overallTimeoutMs = 10000;
+            expected = Outcome::Cancelled;
+        } else if (ending == QLatin1String("tailscale off")) {
+            config = tailscaleConfig();
+            script->tailscale = {tailscaleState(QStringLiteral("Stopped"))};
+            expected = Outcome::TailscaleOff;
+        }
+        Session session(config, withKeepAwake(fakeFactories(script), log));
+        QCOMPARE(log->taken, 0);  // nothing before start()
+        int heldAtEvents = 0;
+        int events = 0;
+        int heldWhenTimedOut = -1;
+        int heldAtFinish = -1;
+        QObject::connect(&session, &Session::timelineEvent, [&](const TimelineEvent& e) {
+            ++events;
+            if (log->held == 1) ++heldAtEvents;
+            if (e.text.startsWith(QLatin1String("Timed out"))) heldWhenTimedOut = log->held;
+        });
+        QObject::connect(&session, &Session::finished, [&](Outcome, const QString&) { heldAtFinish = log->held; });
+        if (ending == QLatin1String("cancel")) QTimer::singleShot(30, &session, [&session] { session.cancel(); });
+        const Run run = runSession(session);
+        QVERIFY(run.outcome.has_value());
+        QCOMPARE(*run.outcome, expected);
+        QCOMPARE(log->taken, 1);
+        QCOMPARE(log->reasons, QStringList{QStringLiteral("WakeDeck: Wake & Connect run in progress")});
+        QVERIFY(events > 0);
+        QCOMPARE(heldAtEvents, events);   // held at every step of the run
+        QCOMPARE(heldAtFinish, 0);        // let go before anyone hears that the run ended
+        QCOMPARE(log->held, 0);
+        if (ending == QLatin1String("timeout tailscale")) {
+            QCOMPARE(heldWhenTimedOut, 1);  // still held while Tailscale is read once more
+            QCOMPARE(script->readersCreated, 2);
+        }
+    }
+
+    void keepAwakeIsReleasedWhenCancelledDuringTheFirstTailscaleRead() {
+        auto script = std::make_shared<Script>();
+        auto log = std::make_shared<AwakeLog>();
+        script->statuses = {ProbeStatus::Ready};
+        script->tailscale = {tailscaleWithPc(true)};
+        Session session(tailscaleConfig(), withKeepAwake(fakeFactories(script), log));
+        std::optional<Outcome> outcome;
+        QObject::connect(&session, &Session::finished, [&outcome](Outcome o, const QString&) { outcome = o; });
+        session.start();
+        QCOMPARE(script->readersCreated, 1);
+        QCOMPARE(log->held, 1);
+        session.cancel();  // the first read has not answered yet
+        QVERIFY(outcome == Outcome::Cancelled);
+        QCOMPARE(log->held, 0);
+        QTest::qWait(50);  // the read's late answer changes nothing
+        QCOMPARE(log->held, 0);
+        QCOMPARE(log->taken, 1);
+        QCOMPARE(script->probesCreated, 0);
+    }
+
+    void keepAwakeLastsAcrossKeepWaiting() {
+        auto script = std::make_shared<Script>();
+        auto log = std::make_shared<AwakeLog>();
+        script->statuses = {ProbeStatus::TimedOut};
+        SessionConfig config = quickConfig(false);
+        config.overallTimeoutMs = 60;
+        Session session(config, withKeepAwake(fakeFactories(script), log));
+        int heldAfterTheFirstLimit = -1;
+        QTimer::singleShot(10, &session, [&session] { session.extendTimeout(300); });
+        QTimer::singleShot(150, &session, [&heldAfterTheFirstLimit, log] { heldAfterTheFirstLimit = log->held; });
+        const Run run = runSession(session);
+        QVERIFY(run.outcome.has_value());
+        QCOMPARE(*run.outcome, Outcome::TimedOut);
+        QCOMPARE(heldAfterTheFirstLimit, 1);
+        QCOMPARE(log->taken, 1);
+        QCOMPARE(log->held, 0);
+    }
+
+    void keepAwakeIsReleasedWhenTheSessionIsDestroyed() {
+        auto script = std::make_shared<Script>();
+        auto log = std::make_shared<AwakeLog>();
+        script->statuses = {ProbeStatus::TimedOut};
+        SessionConfig config = quickConfig(true);
+        config.overallTimeoutMs = 10000;
+        auto* session = new Session(config, withKeepAwake(fakeFactories(script), log));
+        session->start();
+        QTest::qWait(30);
+        QCOMPARE(log->held, 1);
+        delete session;  // mid-run, as when the window closes
+        QCOMPARE(log->held, 0);
+        QCOMPARE(log->taken, 1);
+    }
+
+    void nothingIsHeldByDefault() {
+        QVERIFY(!SessionFactories().keepAwake);  // no test, and no caller that does not ask, holds a real one
+        auto script = std::make_shared<Script>();
+        script->statuses = {ProbeStatus::Ready};
+        Session session(quickConfig(true), fakeFactories(script));
+        const Run run = runSession(session);
+        QVERIFY(run.outcome.has_value());
     }
 
     void batchCheckerRunsMultipleProfiles() {

@@ -121,6 +121,21 @@ struct Script {
     int readersAsked = 0;    // how often the Tailscale factory was called
     int lateReadMs = 0;      // how long the second and later reads take
     std::function<void()> onLaunch;  // runs when the fake launcher starts, e.g. a client taking the focus
+    int awakeTaken = 0;  // sleep holds created by runs (1.4)
+    int awakeHeld = 0;   // sleep holds alive now
+};
+
+// A counting stand-in for the system's sleep hold.
+class FakeKeepAwake final : public KeepAwake {
+public:
+    explicit FakeKeepAwake(std::shared_ptr<Script> script) : script_(std::move(script)) {
+        ++script_->awakeTaken;
+        ++script_->awakeHeld;
+    }
+    ~FakeKeepAwake() override { --script_->awakeHeld; }
+
+private:
+    std::shared_ptr<Script> script_;
 };
 
 class FakeTailscaleReader final : public TailscaleReader {
@@ -183,6 +198,9 @@ MainWindow::FactoriesFor fakeFactories(const std::shared_ptr<Script>& script) {
             peer.online = true;
             status.peers.push_back(peer);
             return new FakeTailscaleReader(status, parent, script->readersAsked > 1 ? script->lateReadMs : 0);
+        };
+        factories.keepAwake = [script](const QString&) -> std::unique_ptr<KeepAwake> {
+            return std::make_unique<FakeKeepAwake>(script);
         };
         return factories;
     };
@@ -3163,6 +3181,82 @@ private slots:
         QCOMPARE(reads, 1);  // the window's reader, handed to the editor
         QCOMPARE(window.profiles().front().client.appName, QStringLiteral("Steam Big Picture"));
         QCOMPARE(store.load().profiles.front().client.appName, QStringLiteral("Steam Big Picture"));
+    }
+
+    // ---- 1.4 F4: keeping the Mac awake during a run ----
+
+    void onlyAWakeAndConnectRunKeepsTheMacAwake() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("PC"), true, true), sampleProfile(QStringLiteral("Other"), true, true)}, nullptr));
+        auto script = std::make_shared<Script>();
+        script->statuses = {ProbeStatus::Refused};
+        MainWindow window(store, fakeFactories(script));
+        window.setQuitHook([] {});
+        window.selectProfile(QStringLiteral("PC"));
+
+        // The single steps and Check All hold nothing.
+        std::optional<bool> ready;
+        QObject::connect(&window, &MainWindow::checkFinished, [&ready](bool r) { ready = r; });
+        window.startCheckOnly();
+        QVERIFY(QTest::qWaitFor([&ready] { return ready.has_value(); }, 3000));
+        int steps = 0;
+        QObject::connect(&window, &MainWindow::stepFinished, [&steps] { ++steps; });
+        window.startWakeOnly();
+        QTRY_COMPARE_WITH_TIMEOUT(steps, 1, 3000);
+        window.startOpenClient();
+        QTRY_COMPARE_WITH_TIMEOUT(steps, 2, 3000);
+        bool all = false;
+        QObject::connect(&window, &MainWindow::checkAllFinished, [&all](int, int) { all = true; });
+        window.startCheckAll();
+        QTRY_VERIFY_WITH_TIMEOUT(all, 3000);
+        QCOMPARE(script->awakeTaken, 0);
+
+        // A Connect on Launch countdown holds nothing; the run it starts does.
+        QVERIFY(window.setConnectOnLaunch(QStringLiteral("PC")));
+        script->statuses = {ProbeStatus::Ready};
+        window.setLaunchCountdownMs(150);
+        window.beginConnectOnLaunch();
+        QVERIFY(window.isCountingDown());
+        QTest::qWait(50);
+        QCOMPARE(script->awakeTaken, 0);
+        const auto finished = countRuns(window);
+        QTRY_COMPARE_WITH_TIMEOUT(*finished, 1, 3000);
+        QCOMPARE(script->awakeTaken, 1);
+        QCOMPARE(script->awakeHeld, 0);
+
+        // Quitting mid-run lets go of the hold.
+        script->statuses = {ProbeStatus::TimedOut};
+        window.startWakeAndConnect();
+        QVERIFY(window.isRunning());
+        QCOMPARE(script->awakeHeld, 1);
+        window.quitApplication();
+        QCOMPARE(script->awakeHeld, 0);
+        QCOMPARE(script->awakeTaken, 2);
+    }
+
+    void closingTheWindowMidRunLetsGoOfTheHold() {
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("PC"), true, true)}, nullptr));
+        auto script = std::make_shared<Script>();
+        script->statuses = {ProbeStatus::TimedOut};
+        {
+            MainWindow window(store, fakeFactories(script));
+            window.startWakeAndConnect();
+            QTest::qWait(30);
+            QVERIFY(window.isRunning());
+            QCOMPARE(script->awakeHeld, 1);
+        }  // the window, and the run with it, is destroyed
+        QCOMPARE(script->awakeHeld, 0);
+        QCOMPARE(script->awakeTaken, 1);
+    }
+
+    void theAppHoldsTheMacAwakeByDefault() {
+        // The window's default factories ask for the system's hold (not taken here: no run starts).
+        Profile profile = sampleProfile(QStringLiteral("PC"), true, true);
+        QVERIFY(static_cast<bool>(MainWindow::defaultFactories()(profile).keepAwake));
     }
 };
 

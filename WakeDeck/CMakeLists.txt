@@ -75,9 +75,11 @@ add_library(wakedeck_engine STATIC
   src/engine/ClientLauncher.cpp
   src/engine/ProcessWatcher.h
   src/engine/ProcessWatcher.cpp
-  src/mac/AppLocator.mm)
-set_source_files_properties(src/mac/AppLocator.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-target_link_libraries(wakedeck_engine PUBLIC wakedeck_core Qt6::Core Qt6::Network "-framework AppKit")
+  src/engine/KeepAwake.h
+  src/mac/AppLocator.mm
+  src/mac/KeepAwake.mm)
+set_source_files_properties(src/mac/AppLocator.mm src/mac/KeepAwake.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+target_link_libraries(wakedeck_engine PUBLIC wakedeck_core Qt6::Core Qt6::Network "-framework AppKit" "-framework IOKit")
 
 add_executable(wakedeck-cli
   src/cli/main.cpp

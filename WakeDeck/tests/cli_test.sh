@@ -340,6 +340,32 @@ if command -v python3 >/dev/null 2>&1; then
         connect --check-host 127.0.0.1 --check-port "$CLOSED" --check tcp --poll-s 1 --timeout-s 1 \
         --mac "$MAC" --to 127.0.0.1 --repeat 2 --interval-ms 0
 
+    # Keeping the Mac awake (1.4): while connect waits on a closed loopback port,
+    # `pmset -g assertions` (read only) lists an idle-system-sleep hold owned by
+    # that process and no display-sleep hold of it; once it has exited, nothing.
+    if [ -x /usr/bin/pmset ]; then
+        "$CLI" connect --check-host 127.0.0.1 --check-port "$CLOSED" --check tcp --poll-s 1 --timeout-s 5 >/dev/null 2>&1 &
+        WAITER=$!
+        sleep 2
+        HOLDS=$(/usr/bin/pmset -g assertions 2>/dev/null | grep "pid $WAITER(")
+        total=$((total + 1))
+        case "$HOLDS" in
+            *PreventUserIdleSystemSleep*"WakeDeck: Wake & Connect run in progress"*) ;;
+            *) failed=$((failed + 1)); echo "FAILED: connect holds no idle-system-sleep assertion while it waits"; echo "$HOLDS" ;;
+        esac
+        total=$((total + 1))
+        case "$HOLDS" in
+            *DisplaySleep*) failed=$((failed + 1)); echo "FAILED: connect keeps the display awake"; echo "$HOLDS" ;;
+        esac
+        wait "$WAITER" 2>/dev/null
+        total=$((total + 1))
+        if /usr/bin/pmset -g assertions 2>/dev/null | grep -q "pid $WAITER("; then
+            failed=$((failed + 1)); echo "FAILED: the hold outlived connect"
+        fi
+    else
+        echo "note: pmset not found; the sleep-hold check was skipped"
+    fi
+
     PORTFILE=$(mktemp)
     # A listener that accepts and closes every connection, so its backlog never fills up.
     python3 -I -c '
