@@ -200,6 +200,8 @@ private:
     void beginStep(const Profile& profile);
     void endStep();
     void resetRunDisplay();
+    void startRunDisplay(const QString& profileName);
+    std::optional<TimelineEvent> cancelCountdownAndRecord();
     const Profile* runProfile() const;  // the profile the displayed run belongs to
     void appendTimeline(const TimelineEvent& event);
     void onSessionEvent(const TimelineEvent& event);
@@ -336,7 +338,7 @@ private:
     bool linkHandled_ = false;              // a wakedeck:// link came first: it replaces the countdown
     bool storeMessage_ = false;             // the last load had a warning or was refused
     bool rebuildingList_ = false;           // refreshList() is rebuilding: selection changes are not the user's
-    std::optional<TimelineEvent> carriedLine_;  // the countdown's line, kept on the timeline of the run it starts
+    std::optional<TimelineEvent> carriedLine_;  // the launch line for the action starting now
 };
 
 }  // namespace wakedeck::app

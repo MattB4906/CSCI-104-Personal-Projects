@@ -6,6 +6,7 @@
 #include <QtTest>
 
 #include <QDir>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -84,28 +85,46 @@ bool processGone(qint64 pid) {
     return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
 }
 
-// How often Launch Services' own database mentions `text`, from `lsregister -dump`
-// (read only); -1 when the dump could not be read. NSWorkspace's lookup by
-// identifier does not return bundles in the temporary folder, so it cannot tell.
-int launchServicesMentions(const QString& text) {
+struct LaunchServicesQuery {
+    bool found = false;
+    QString error;
+};
+
+// NSWorkspace's lookup excludes temporary bundles, so read Launch Services'
+// database directly. Match only the fixture identifier and discard the dump.
+LaunchServicesQuery launchServicesContains(const QString& text) {
     QProcess dump;
+    dump.setStandardErrorFile(QProcess::nullDevice());
     dump.start(QString::fromLatin1(kLsregister), {QStringLiteral("-dump")});
-    if (!dump.waitForStarted(2000)) return -1;
-    QByteArray out;
-    QElapsedTimer clock;
-    clock.start();
-    while (dump.state() != QProcess::NotRunning && clock.elapsed() < 30000) {
-        dump.waitForReadyRead(500);
-        out += dump.readAllStandardOutput();
+    if (!dump.waitForStarted(5000)) return {false, QStringLiteral("Could not start the Launch Services query.")};
+
+    bool found = false;
+    const QByteArray needle = text.toUtf8();
+    QByteArray tail;
+    const auto drainOutput = [&] {
+        QByteArray chunk = dump.readAllStandardOutput();
+        if (found) return;
+        chunk.prepend(tail);
+        found = chunk.contains(needle);
+        // Retain just enough to match an identifier split across reads.
+        tail = found ? QByteArray() : chunk.right(needle.size() - 1);
+    };
+
+    // A system-wide dump can take over 30 seconds on a busy Mac.
+    QDeadlineTimer deadline(90000);
+    while (dump.state() != QProcess::NotRunning && !deadline.hasExpired()) {
+        dump.waitForReadyRead(static_cast<int>(qMin<qint64>(1000, deadline.remainingTime())));
+        drainOutput();
     }
     if (dump.state() != QProcess::NotRunning) {
         dump.kill();
-        dump.waitForFinished(1000);
-        return -1;
+        if (!dump.waitForFinished(5000)) return {false, QStringLiteral("Could not stop the timed-out Launch Services query.")};
+        return {false, QStringLiteral("The Launch Services query timed out after 90 seconds.")};
     }
-    if (dump.exitStatus() != QProcess::NormalExit || dump.exitCode() != 0) return -1;
-    out += dump.readAllStandardOutput();
-    return static_cast<int>(out.count(text.toUtf8()));
+    if (dump.exitStatus() != QProcess::NormalExit) return {false, QStringLiteral("The Launch Services query crashed.")};
+    if (dump.exitCode() != 0) return {false, QStringLiteral("The Launch Services query exited with code %1.").arg(dump.exitCode())};
+    drainOutput();
+    return {found, {}};
 }
 
 ClientConfig customClient(const QString& path, const QStringList& arguments = {}) {
@@ -315,12 +334,14 @@ private slots:
             path = QFileInfo(bundle.path()).canonicalFilePath();
             const LaunchOutcome outcome = runLauncher(customClient(bundle.path()), QStringLiteral("h"), 15000);
             QVERIFY2(outcome.ok.has_value() && *outcome.ok, qPrintable(outcome.summary));
-            const int known = launchServicesMentions(id);
-            QVERIFY2(known > 0, qPrintable(QStringLiteral("Launch Services does not list the bundle that was just opened "
-                                                          "through it (%1)").arg(known)));
+            const LaunchServicesQuery registered = launchServicesContains(id);
+            QVERIFY2(registered.error.isEmpty(), qPrintable(registered.error));
+            QVERIFY2(registered.found, "Launch Services does not list the bundle that was just opened.");
         }
         QVERIFY(QFileInfo::exists(path));  // the folder is still there: only the registration went
-        QCOMPARE(launchServicesMentions(id), 0);
+        const LaunchServicesQuery unregistered = launchServicesContains(id);
+        QVERIFY2(unregistered.error.isEmpty(), qPrintable(unregistered.error));
+        QVERIFY2(!unregistered.found, "Launch Services still lists the bundle after the guard ran.");
     }
 
     void theTemporaryFolderMustBeOutsideTheHomeFolder() {

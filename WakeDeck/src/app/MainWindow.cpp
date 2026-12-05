@@ -22,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include <QShowEvent>
 #include <QSplitter>
@@ -145,10 +146,10 @@ void MainWindow::buildUi() {
         const Profile* selected = currentProfile();
         // Choosing another computer ends a Connect on Launch countdown; a list
         // being rebuilt with the same selection does not.
+        if (!isRunning() && (!selected || !sameProfileName(selected->name, runProfileName_))) resetRunDisplay();
         if (!rebuildingList_ && isCountingDown() && (!selected || !sameProfileName(selected->name, countdownName_))) {
             cancelLaunchCountdown();
         }
-        if (!isRunning() && (!selected || !sameProfileName(selected->name, runProfileName_))) resetRunDisplay();
         refreshDetails();
     });
     connect(list_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) { startWakeAndConnect(); });
@@ -841,8 +842,9 @@ void MainWindow::setDockMenu(std::unique_ptr<DockMenu> dockMenu) {
     dockMenu_ = std::move(dockMenu);
     if (dockMenu_) {
         connect(dockMenu_.get(), &DockMenu::connectRequested, this, [this](const QString& name) {
-            cancelLaunchCountdown();
+            const auto cancelled = cancelCountdownAndRecord();
             if (!isRunning()) {
+                const QScopedValueRollback launchLine(carriedLine_, cancelled);
                 selectProfile(name);
                 startWakeAndConnect();
             }
@@ -866,7 +868,7 @@ bool MainWindow::openUrl(const QUrl& url, QString* error) {
     // A link wins over Connect on Launch: it ends a countdown, and one that
     // arrives first means the countdown never starts.
     linkHandled_ = true;
-    cancelLaunchCountdown();
+    const auto cancelled = cancelCountdownAndRecord();
     QString parseError;
     const auto cmd = parseWakeDeckUrl(url, &parseError);
     if (!cmd) {
@@ -899,6 +901,7 @@ bool MainWindow::openUrl(const QUrl& url, QString* error) {
         showError(QStringLiteral("Cannot open client"), noClient);
         return false;
     }
+    const QScopedValueRollback launchLine(carriedLine_, cancelled);
     selectProfile(profile->name);
     switch (cmd->action) {
     case UrlAction::Connect:
@@ -937,9 +940,9 @@ void MainWindow::clearBadge(const QString& name) {
 }
 
 void MainWindow::startCheckAll() {
-    cancelLaunchCountdown();
     if (isRunning()) return;
     if (profiles_.empty()) {
+        cancelLaunchCountdown();
         serviceStatus_->setText(QStringLiteral("checked all: 0 of 0 ready"));
         emit checkAllFinished(0, 0);
         return;
@@ -1039,8 +1042,7 @@ void MainWindow::setRunning(bool running) {
 
 void MainWindow::beginStep(const Profile& profile) {
     stopWatchingClient();  // a new step: the previous client no longer quits WakeDeck
-    runProfileName_ = profile.name;
-    resetRunDisplay();
+    startRunDisplay(profile.name);
     stepInFlight_ = true;
     setRunning(true);
 }
@@ -1062,6 +1064,14 @@ void MainWindow::resetRunDisplay() {
     tryAgainButton_->setVisible(false);
 }
 
+void MainWindow::startRunDisplay(const QString& profileName) {
+    auto launchLine = std::exchange(carriedLine_, std::nullopt);
+    if (const auto cancelled = cancelCountdownAndRecord()) launchLine = cancelled;
+    runProfileName_ = profileName;
+    resetRunDisplay();
+    if (launchLine) appendTimeline(*launchLine);
+}
+
 void MainWindow::appendTimeline(const TimelineEvent& event) {
     auto* item = new QListWidgetItem(QStringLiteral("%1  %2").arg(stamp(event.at), event.text));
     if (event.kind == EventKind::Failure) item->setForeground(Qt::red);
@@ -1075,15 +1085,13 @@ void MainWindow::appendTimeline(const TimelineEvent& event) {
 }
 
 void MainWindow::startWakeAndConnect() {
-    // The countdown's own line, when the countdown is what started this run.
-    const std::optional<TimelineEvent> carried = std::exchange(carriedLine_, std::nullopt);
-    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
-    if (!profile || isRunning()) return;
+    if (!profile || isRunning()) {
+        cancelLaunchCountdown();
+        return;
+    }
     stopWatchingClient();  // a new run: the previous client no longer quits WakeDeck
-    runProfileName_ = profile->name;
-    resetRunDisplay();
-    if (carried) appendTimeline(*carried);
+    startRunDisplay(profile->name);
     activeAtReady_.reset();
     runClock_.start();
     firstWakeClock_.invalidate();
@@ -1199,9 +1207,11 @@ void MainWindow::showExplanation(const QString& text, bool offerLocate) {
 }
 
 void MainWindow::startCheckOnly() {
-    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
-    if (!profile || isRunning()) return;
+    if (!profile || isRunning()) {
+        cancelLaunchCountdown();
+        return;
+    }
     beginStep(*profile);
     serviceStatus_->setText(QStringLiteral("checking…"));
     TimelineEvent begin;
@@ -1242,9 +1252,11 @@ void MainWindow::startCheckOnly() {
 }
 
 void MainWindow::startWakeOnly() {
-    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
-    if (!profile || isRunning() || !profile->wake) return;
+    if (!profile || isRunning() || !profile->wake) {
+        cancelLaunchCountdown();
+        return;
+    }
     beginStep(*profile);
     wakeStatus_->setText(QStringLiteral("sending…"));
     Waker* waker = factoriesFor_(*profile).waker(*profile->wake, this);
@@ -1266,9 +1278,11 @@ void MainWindow::startWakeOnly() {
 }
 
 void MainWindow::startOpenClient() {
-    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
-    if (!profile || isRunning() || profile->client.preset == ClientConfig::Preset::None) return;
+    if (!profile || isRunning() || profile->client.preset == ClientConfig::Preset::None) {
+        cancelLaunchCountdown();
+        return;
+    }
     beginStep(*profile);
     Launcher* launcher = factoriesFor_(*profile).launcher(this);
     TimelineEvent begin;
@@ -1442,9 +1456,10 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    cancelLaunchCountdown();
-    stopProgress();
     QMainWindow::closeEvent(event);
+    if (!event->isAccepted()) return;
+    cancelRun();
+    stopProgress();
 }
 
 void MainWindow::setNotifier(std::unique_ptr<Notifier> notifier) {
@@ -1731,9 +1746,17 @@ void MainWindow::stopCountdown() {
 }
 
 void MainWindow::cancelLaunchCountdown() {
-    if (!isCountingDown()) return;
+    cancelCountdownAndRecord();
+}
+
+std::optional<TimelineEvent> MainWindow::cancelCountdownAndRecord() {
+    if (!isCountingDown()) return std::nullopt;
     stopCountdown();
-    note(QStringLiteral("Connect on launch cancelled"));
+    TimelineEvent event;
+    event.at = QDateTime::currentDateTime();
+    event.text = QStringLiteral("Connect on launch cancelled");
+    appendTimeline(event);
+    return event;
 }
 
 void MainWindow::onCountdownEnded() {

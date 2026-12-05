@@ -16,14 +16,14 @@ B.S. Computer Science and Business Administration (CSBA)
 |---|---|
 | [Trojan Help Desk Priority Queue](./Trojan%20Help%20Desk%20Priority%20Queue/) | Console-based ticket manager using a custom binary min-heap with FIFO ordering among equal-priority tickets |
 | [Trojan Campus Explorer](./Trojan%20Campus%20Explorer/) | Campus graph traversal using interchangeable FIFO and alphabetical priority frontiers |
-| [WakeDeck](./WakeDeck/) | macOS Wake-on-LAN tool that wakes a saved computer, waits until its service (Sunshine or any TCP port) is actually ready, and will open the client; C++17 with Qt 6, command line today, graphical interface in progress |
+| [WakeDeck](./WakeDeck/README.md) | macOS app and command-line tool that wake a saved computer, wait for Sunshine or a TCP service, and open the client. Version 1.4.0 adds Connect on Launch, Copy Link, a Moonlight app picker and an idle-sleep hold during Wake & Connect. |
 
 ## Tech Stack
 
 - **Language:** C++ (C++17 standard)
 - **Paradigm:** Object-Oriented Programming (OOP)
 - **Data structures:** Dynamic array-backed binary min-heap, graph adjacency lists, maps, sets, deques, and STL priority queues
-- **Frameworks (WakeDeck):** Qt 6 (Core, Network, Test) for the event loop, sockets and tests; CMake driven by a Makefile
+- **Frameworks (WakeDeck):** Qt 6 Core, Network, Widgets and Test for the event loop, sockets, macOS interface and tests. The Makefile drives CMake.
 - **Compilation:** `c++ -std=c++17` or `make` (WakeDeck needs CMake and Qt 6, see its README)
 
 ## How to Compile & Run

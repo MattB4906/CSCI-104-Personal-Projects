@@ -395,17 +395,23 @@ void ProfileEditorDialog::chooseMoonlightApp() {
     // Only reads Moonlight's own settings file; nothing is written or sent.
     const MoonlightReadResult read = moonlightReader_ ? moonlightReader_() : readMoonlightFile();
     if (!read.ok) {
+        showingMoonlightPickerFeedback_ = true;
         clientTestLabel_->setText(read.error.isEmpty() ? QStringLiteral("Moonlight's settings could not be read.") : read.error);
         return;
     }
     bool matched = false;
     const std::vector<MoonlightAppChoice> choices = moonlightAppChoices(read.hosts, hostEdit_->text(), nameEdit_->text(), &matched);
     if (choices.empty()) {
+        showingMoonlightPickerFeedback_ = true;
         clientTestLabel_->setText(QStringLiteral("Moonlight has no saved apps yet. Open Moonlight and connect to the computer "
                                                  "once, or type the app's name."));
         return;
     }
 
+    if (showingMoonlightPickerFeedback_) {
+        clientTestLabel_->clear();
+        showingMoonlightPickerFeedback_ = false;
+    }
     QDialog dlg(this);
     dlg.setObjectName(QStringLiteral("moonlightAppPicker"));
     dlg.setWindowTitle(QStringLiteral("Choose from Moonlight"));
@@ -513,6 +519,7 @@ void ProfileEditorDialog::testCheck() {
 }
 
 void ProfileEditorDialog::findClient() {
+    showingMoonlightPickerFeedback_ = false;
     QString error;
     const auto profile = collect(&error);
     if (!profile) {

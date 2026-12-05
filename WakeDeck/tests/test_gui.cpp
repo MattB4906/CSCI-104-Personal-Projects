@@ -1481,12 +1481,12 @@ private slots:
         QVERIFY2(window.progressText().endsWith(QStringLiteral("of up to 0:10")), qPrintable(window.progressText()));
         window.keepWaiting();  // the limit grows by a minute
         QVERIFY2(window.progressText().endsWith(QStringLiteral("of up to 1:10")), qPrintable(window.progressText()));
-        window.close();  // never shown, so the test application is not asked to quit
+        QSignalSpy finished(&window, &MainWindow::runFinished);
+        QVERIFY(window.close());  // never shown, so the test application is not asked to quit
         QVERIFY(!window.progressVisible());
         QCOMPARE(log->dock.back(), kDockCleared);
-        std::optional<Outcome> outcome;
-        QTimer::singleShot(0, &window, [&window] { window.cancelRun(); });
-        QVERIFY(waitForRun(window, outcome));
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.constFirst().constFirst().value<Outcome>(), Outcome::Cancelled);
         QCOMPARE(countOf(log->dock, kDockCleared), 1);
     }
 
@@ -2490,6 +2490,8 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         const auto finished = countRuns(window);
         QVERIFY(window.setConnectOnLaunch(QStringLiteral("B")));
+        window.selectProfile(QStringLiteral("B"));
+        QVERIFY(window.copyLink(app::UrlAction::Check));  // unrelated history on the original computer
         window.setLaunchCountdownMs(150);
         window.beginConnectOnLaunch();
         QVERIFY(window.isCountingDown());
@@ -2561,11 +2563,47 @@ private slots:
         QTest::qWait(400);  // well past the end of the countdown
         QCOMPARE(*finished, runs);
         QTRY_VERIFY_WITH_TIMEOUT(!window.isRunning(), 3000);
+        const QString cancelled = QStringLiteral("Connect on launch cancelled");
+        const QStringList resetsDisplay = {QStringLiteral("another computer"), QStringLiteral("wake and connect"),
+                                           QStringLiteral("check now"), QStringLiteral("wake only"), QStringLiteral("open client"),
+                                           QStringLiteral("check all"), QStringLiteral("check link"), QStringLiteral("dock menu")};
+        if (resetsDisplay.contains(ending)) {
+            QCOMPARE(window.timelineTexts().filter(cancelled).size(), 1);
+            QVERIFY(window.timelineTexts().filter(QStringLiteral("Cancel to stay in WakeDeck")).isEmpty());
+            QVERIFY(window.timelineTexts().filter(QStringLiteral("Copied link")).isEmpty());
+            window.startCheckOnly();  // a later action starts with its own timeline
+            QTRY_VERIFY_WITH_TIMEOUT(!window.isRunning(), 3000);
+            QVERIFY(window.timelineTexts().filter(cancelled).isEmpty());
+        }
         // A message box that is not modal on macOS (About) is closed by hand.
         const auto topLevels = QApplication::topLevelWidgets();
         for (QWidget* widget : topLevels) {
             if (widget != &window && widget->isVisible()) widget->close();
         }
+    }
+
+    void aRefusedLinkCancelsTheCountdown() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("PC"), true, true)}, nullptr));
+        auto script = std::make_shared<Script>();
+        MainWindow window(store, fakeFactories(script));
+        const auto finished = countRuns(window);
+        QVERIFY(window.setConnectOnLaunch(QStringLiteral("PC")));
+        window.setLaunchCountdownMs(70);
+        window.beginConnectOnLaunch();
+        QVERIFY(window.isCountingDown());
+
+        QString error;
+        QVERIFY(!window.openUrl(QUrl(QStringLiteral("wakedeck://check/Unknown")), &error));
+        QCOMPARE(error, QStringLiteral("Computer \"Unknown\" was not found."));
+        QVERIFY(!window.isCountingDown());
+        QCOMPARE(window.timelineTexts().filter(QStringLiteral("Connect on launch cancelled")).size(), 1);
+        QTest::qWait(150);
+        QCOMPARE(*finished, 0);
+        QCOMPARE(script->probesCreated, 0);
+        QCOMPARE(script->wakersCreated, 0);
     }
 
     void holdingOptionSkipsConnectOnLaunch() {
@@ -3119,6 +3157,11 @@ private slots:
         QCOMPARE(label->text(), QStringLiteral("Moonlight has no saved apps yet. Open Moonlight and connect to the computer once, "
                                                "or type the app's name."));
         QCOMPARE(appEdit->text(), QStringLiteral("Desktop"));
+        dialog.setMoonlightReader([] { return fakeMoonlight(true); });
+        QCOMPARE(pickMoonlightApp(button, 1).size(), 4);
+        QCOMPARE(appEdit->text(), QStringLiteral("Steam Big Picture"));
+        QVERIFY(label->text().isEmpty());
+        appEdit->setText(QStringLiteral("Desktop"));
 
         // The reader failed: its own words.
         dialog.setMoonlightReader([] {
@@ -3130,6 +3173,10 @@ private slots:
         QCOMPARE(label->text(), QStringLiteral("Moonlight preferences file \"/nonexistent/wakedeck-test-moonlight.plist\" does not exist"));
         QCOMPARE(appEdit->text(), QStringLiteral("Desktop"));
         QVERIFY(button->isEnabled());
+        dialog.setMoonlightReader([] { return fakeMoonlight(true); });
+        QCOMPARE(pickMoonlightApp(button, 3).size(), 4);
+        QCOMPARE(appEdit->text(), QStringLiteral("Remote Work"));
+        QVERIFY(label->text().isEmpty());
     }
 
     void moonlightAppPickerFromTheWindowIsSaved() {
@@ -3243,14 +3290,24 @@ private slots:
         QVERIFY(store.save({sampleProfile(QStringLiteral("PC"), true, true)}, nullptr));
         auto script = std::make_shared<Script>();
         script->statuses = {ProbeStatus::TimedOut};
-        {
-            MainWindow window(store, fakeFactories(script));
-            window.startWakeAndConnect();
-            QTest::qWait(30);
-            QVERIFY(window.isRunning());
-            QCOMPARE(script->awakeHeld, 1);
-        }  // the window, and the run with it, is destroyed
-        QCOMPARE(script->awakeHeld, 0);
+        MainWindow window(store, fakeFactories(script));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QSignalSpy finished(&window, &MainWindow::runFinished);
+        window.startWakeAndConnect();
+        QVERIFY(window.isRunning());
+        QCOMPARE(script->awakeHeld, 1);
+
+        QVERIFY(window.close());
+        QVERIFY(!window.isVisible());
+        QCOMPARE(script->awakeHeld, 0);  // close must release the hold while the window is still alive
+        QVERIFY(!window.isRunning());
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished.constFirst().constFirst().value<Outcome>(), Outcome::Cancelled);
+        const int probes = script->probesCreated;
+        QTest::qWait(100);
+        QCOMPARE(script->probesCreated, probes);
+        QCOMPARE(finished.size(), 1);
         QCOMPARE(script->awakeTaken, 1);
     }
 

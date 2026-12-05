@@ -89,6 +89,7 @@ private:
     QLineEdit* argsEdit_ = nullptr;
     QPushButton* clientTestButton_ = nullptr;
     QLabel* clientTestLabel_ = nullptr;
+    bool showingMoonlightPickerFeedback_ = false;
 
     Profile result_;
 };
