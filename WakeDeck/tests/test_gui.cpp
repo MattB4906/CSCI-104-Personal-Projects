@@ -931,7 +931,8 @@ private slots:
         // only brings it to the front and watches it again, because WakeDeck
         // started it; when it ends, the quit hook runs.
         QTemporaryDir dir;
-        const QString app = makeAgentBundle(QDir(dir.path()));
+        const TempAppBundle bundle = makeAgentBundle(dir);
+        const QString app = bundle.path();
         QVERIFY(!app.isEmpty());
         const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
         Profile profile = sampleProfile(QStringLiteral("PC"), false, true);
@@ -3261,6 +3262,12 @@ private slots:
 };
 
 int main(int argc, char** argv) {
+    // Reject a home-folder TMPDIR before creating any temporary fixtures.
+    const QString problem = temporaryFolderProblem();
+    if (!problem.isEmpty()) {
+        qCritical("%s", qPrintable(problem));
+        return 1;
+    }
     qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
     // No test may run the real Tailscale tool: a missing path switches it off.
     qputenv("WAKEDECK_TAILSCALE_CLI", QByteArrayLiteral("/nonexistent/wakedeck-test-tailscale"));

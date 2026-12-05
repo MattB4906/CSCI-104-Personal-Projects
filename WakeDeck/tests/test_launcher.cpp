@@ -28,26 +28,28 @@ using namespace wakedeck;
 namespace {
 
 // A minimal application bundle whose executable is a shell script that exits 0.
-QString makeFakeBundle(const QDir& dir) {
+// The returned guard takes it out of Launch Services again (temp_app.h).
+TempAppBundle makeFakeBundle(const QTemporaryDir& dir, const QString& bundleId = QStringLiteral("net.example.wakedeck.fake")) {
+    if (!dir.isValid()) return TempAppBundle();
     const QString app = dir.filePath(QStringLiteral("Fake.app"));
     QDir().mkpath(app + QStringLiteral("/Contents/MacOS"));
     QFile plist(app + QStringLiteral("/Contents/Info.plist"));
-    if (!plist.open(QIODevice::WriteOnly)) return QString();
+    if (!plist.open(QIODevice::WriteOnly)) return TempAppBundle();
     plist.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                 "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
                 "<plist version=\"1.0\"><dict>\n"
                 "<key>CFBundleExecutable</key><string>Fake</string>\n"
-                "<key>CFBundleIdentifier</key><string>net.example.wakedeck.fake</string>\n"
+                "<key>CFBundleIdentifier</key><string>" + bundleId.toUtf8() + "</string>\n"
                 "<key>CFBundlePackageType</key><string>APPL</string>\n"
                 "</dict></plist>\n");
     plist.close();
     QFile script(app + QStringLiteral("/Contents/MacOS/Fake"));
-    if (!script.open(QIODevice::WriteOnly)) return QString();
+    if (!script.open(QIODevice::WriteOnly)) return TempAppBundle();
     script.write("#!/bin/sh\nexit 0\n");
     script.close();
     script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::ExeGroup |
                           QFile::ReadOther | QFile::ExeOther);
-    return app;
+    return TempAppBundle(app);
 }
 
 struct LaunchOutcome {
@@ -82,6 +84,30 @@ bool processGone(qint64 pid) {
     return ::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH;
 }
 
+// How often Launch Services' own database mentions `text`, from `lsregister -dump`
+// (read only); -1 when the dump could not be read. NSWorkspace's lookup by
+// identifier does not return bundles in the temporary folder, so it cannot tell.
+int launchServicesMentions(const QString& text) {
+    QProcess dump;
+    dump.start(QString::fromLatin1(kLsregister), {QStringLiteral("-dump")});
+    if (!dump.waitForStarted(2000)) return -1;
+    QByteArray out;
+    QElapsedTimer clock;
+    clock.start();
+    while (dump.state() != QProcess::NotRunning && clock.elapsed() < 30000) {
+        dump.waitForReadyRead(500);
+        out += dump.readAllStandardOutput();
+    }
+    if (dump.state() != QProcess::NotRunning) {
+        dump.kill();
+        dump.waitForFinished(1000);
+        return -1;
+    }
+    if (dump.exitStatus() != QProcess::NormalExit || dump.exitCode() != 0) return -1;
+    out += dump.readAllStandardOutput();
+    return static_cast<int>(out.count(text.toUtf8()));
+}
+
 ClientConfig customClient(const QString& path, const QStringList& arguments = {}) {
     ClientConfig client;
     client.preset = ClientConfig::Preset::Custom;
@@ -97,6 +123,9 @@ class LauncherTest : public QObject {
 
 private slots:
     void initTestCase() {
+        // The fake bundles must not be built under the home folder (temp_app.h).
+        const QString problem = temporaryFolderProblem();
+        if (!problem.isEmpty()) QFAIL(qPrintable(problem));
         // No test may run the real Tailscale tool: a missing path switches it off.
         qputenv("WAKEDECK_TAILSCALE_CLI", QByteArrayLiteral("/nonexistent/wakedeck-test-tailscale"));
     }
@@ -121,7 +150,8 @@ private slots:
 
     void fakeBundleExposesItsExecutable() {
         QTemporaryDir dir;
-        const QString app = makeFakeBundle(QDir(dir.path()));
+        const TempAppBundle bundle = makeFakeBundle(dir);
+        const QString app = bundle.path();
         QVERIFY(!app.isEmpty());
         const auto executable = platform::bundleExecutable(app);
         QVERIFY(executable.has_value());
@@ -169,7 +199,8 @@ private slots:
 
     void resolvesMoonlightStreamFromAnExplicitBundle() {
         QTemporaryDir dir;
-        const QString app = makeFakeBundle(QDir(dir.path()));
+        const TempAppBundle bundle = makeFakeBundle(dir);
+        const QString app = bundle.path();
         ClientConfig client;
         client.preset = ClientConfig::Preset::Moonlight;
         client.path = app;
@@ -185,7 +216,8 @@ private slots:
 
     void resolvesMoonlightOpenAsBundleActivation() {
         QTemporaryDir dir;
-        const QString app = makeFakeBundle(QDir(dir.path()));
+        const TempAppBundle bundle = makeFakeBundle(dir);
+        const QString app = bundle.path();
         ClientConfig client;
         client.preset = ClientConfig::Preset::Moonlight;
         client.path = app;
@@ -218,7 +250,8 @@ private slots:
 
     void customBundleWithoutArgumentsIsOpenedWithArgumentsRun() {
         QTemporaryDir dir;
-        const QString app = makeFakeBundle(QDir(dir.path()));
+        const TempAppBundle bundle = makeFakeBundle(dir);
+        const QString app = bundle.path();
         const LaunchResolution open = resolveLaunch(customClient(app), QStringLiteral("h"));
         QVERIFY(open.plan.has_value());
         QVERIFY(open.plan->openBundle);
@@ -262,16 +295,50 @@ private slots:
         // A bundle without arguments goes through NSWorkspace; the fake bundle's
         // executable is a script, so nothing appears on screen.
         QTemporaryDir dir;
-        const QString app = makeFakeBundle(QDir(dir.path()));
+        const TempAppBundle bundle = makeFakeBundle(dir);
+        const QString app = bundle.path();
         const LaunchOutcome outcome = runLauncher(customClient(app), QStringLiteral("h"), 15000);
         QVERIFY2(outcome.ok.has_value(), "the open completion never arrived on the Qt thread");
         QVERIFY2(*outcome.ok, qPrintable(outcome.summary));
         QVERIFY2(outcome.summary.contains(QStringLiteral("Opened custom client Fake.app")), qPrintable(outcome.summary));
     }
 
+    void aBundleLeavesLaunchServicesWithItsGuard() {
+        // Opened through the system, a bundle is known to Launch Services; once
+        // its guard is gone it is not, although its folder still exists.
+        QTemporaryDir dir;
+        const QString id = QStringLiteral("net.example.wakedeck.fake.guard-%1").arg(QCoreApplication::applicationPid());
+        QString path;
+        {
+            const TempAppBundle bundle = makeFakeBundle(dir, id);
+            QVERIFY(!bundle.isEmpty());
+            path = QFileInfo(bundle.path()).canonicalFilePath();
+            const LaunchOutcome outcome = runLauncher(customClient(bundle.path()), QStringLiteral("h"), 15000);
+            QVERIFY2(outcome.ok.has_value() && *outcome.ok, qPrintable(outcome.summary));
+            const int known = launchServicesMentions(id);
+            QVERIFY2(known > 0, qPrintable(QStringLiteral("Launch Services does not list the bundle that was just opened "
+                                                          "through it (%1)").arg(known)));
+        }
+        QVERIFY(QFileInfo::exists(path));  // the folder is still there: only the registration went
+        QCOMPARE(launchServicesMentions(id), 0);
+    }
+
+    void theTemporaryFolderMustBeOutsideTheHomeFolder() {
+        const QString home = QStringLiteral("/Users/example");
+        QVERIFY(temporaryFolderProblem(QStringLiteral("/private/var/folders/xy/abc/T"), home).isEmpty());
+        QVERIFY(temporaryFolderProblem(QStringLiteral("/private/tmp"), home).isEmpty());
+        QVERIFY(temporaryFolderProblem(QStringLiteral("/Users/example2/tmp"), home).isEmpty());  // a neighbour, not inside
+        const QString inside = temporaryFolderProblem(QStringLiteral("/Users/example/Documents/tmp"), home);
+        QVERIFY2(inside.contains(QStringLiteral("inside the home folder")) && inside.contains(QStringLiteral("TMPDIR")),
+                 qPrintable(inside));
+        QVERIFY(!temporaryFolderProblem(home, home).isEmpty());
+        QVERIFY(temporaryFolderProblem().isEmpty());  // this run: TMPDIR as the system set it
+    }
+
     void completionIsSkippedWhenTheContextIsGone() {
         QTemporaryDir dir;
-        const QString app = makeFakeBundle(QDir(dir.path()));
+        const TempAppBundle bundle = makeFakeBundle(dir);
+        const QString app = bundle.path();
         bool called = false;
         auto* context = new QObject;
         platform::openApplication(app, context, [&called](bool, const QString&, qint64, bool) { called = true; });
@@ -297,7 +364,8 @@ private slots:
         // process, but it names the running one, so the caller can recognise a
         // copy it started itself.
         QTemporaryDir dir;
-        const QString app = makeAgentBundle(QDir(dir.path()));
+        const TempAppBundle bundle = makeAgentBundle(dir);
+        const QString app = bundle.path();
         QVERIFY(!app.isEmpty());
         const LaunchOutcome first = runLauncher(customClient(app), QStringLiteral("h"), 15000);
         QVERIFY2(first.ok.has_value() && *first.ok, qPrintable(first.summary));
@@ -387,7 +455,8 @@ private slots:
 
     void launchesFakeBundleExecutableWithArguments() {
         QTemporaryDir dir;
-        const QString app = makeFakeBundle(QDir(dir.path()));
+        const TempAppBundle bundle = makeFakeBundle(dir);
+        const QString app = bundle.path();
         ClientConfig client;
         client.preset = ClientConfig::Preset::Moonlight;
         client.path = app;
