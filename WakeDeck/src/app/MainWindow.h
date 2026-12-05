@@ -29,6 +29,7 @@
 class QAction;
 class QCloseEvent;
 class QFormLayout;
+class QKeyEvent;
 class QLabel;
 class QListWidget;
 class QPlainTextEdit;
@@ -96,6 +97,26 @@ public:
     bool notifyWhenReady() const;
     void setNotifyWhenReady(bool on);
 
+    // "Connect on Launch" (File menu): one computer can be marked, by name, in
+    // QSettings under kConnectOnLaunchKey. main() calls beginConnectOnLaunch()
+    // once, right after show(): after a countdown of kLaunchCountdownMs, which
+    // the user can cancel and during which nothing is checked or sent, Wake &
+    // Connect starts for that computer. Building a window never starts it.
+    static constexpr const char* kConnectOnLaunchKey = "connectOnLaunch";  // the marked computer's name
+    static constexpr int kLaunchCountdownMs = 3000;
+    QString connectOnLaunchName() const;                 // empty: none marked
+    bool setConnectOnLaunch(const QString& name);        // empty clears; false when no such computer
+    void beginConnectOnLaunch();                         // once per window; later calls do nothing
+    bool isCountingDown() const;
+    void cancelLaunchCountdown();                        // cancelRun() also ends a countdown
+    QString launchCountdownText() const;                 // "Connecting to <name> in 3 s…", empty when idle
+    QString onLaunchDetailsText() const;                 // the details pane's "On launch:" line, empty when not marked
+    void setLaunchCountdownMs(int ms);                   // tests
+    // Holding Option (⌥) while WakeDeck opens skips the countdown. The default
+    // asks QGuiApplication::queryKeyboardModifiers(); tests replace it.
+    using SkipPredicate = std::function<bool()>;
+    void setLaunchSkipPredicate(SkipPredicate held) { launchSkipHeld_ = std::move(held); }
+
     // The wait progress in the "This run" box (and on the Dock icon). It is
     // updated every second; tests may shorten that.
     void setProgressIntervalMs(int ms);
@@ -162,6 +183,7 @@ signals:
 protected:
     void showEvent(QShowEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;  // Esc ends a Connect on Launch countdown
 
 private:
     void buildUi();
@@ -210,6 +232,16 @@ private:
     void forgetHistory(const QString& name);                      // a computer was deleted
     void moveHistory(const QString& from, const QString& to);     // a computer was renamed
     void clearBadge(const QString& name);
+    // Connect on Launch.
+    bool isLaunchMarked(const QString& name) const;
+    void storeLaunchMark(const QString& name);                    // empty removes the setting
+    void forgetLaunchMark(const QString& name);                   // a computer was deleted
+    void moveLaunchMark(const QString& from, const QString& to);  // a computer was renamed
+    QString listText(const QString& name) const;                  // the sidebar text: name, mark, badge
+    void refreshListTexts();
+    void stopCountdown();                                         // ends it without a timeline line
+    void onCountdownEnded();
+    void updateCountdownDisplay();
 
     ProfileStore store_;
     FactoriesFor factoriesFor_;
@@ -280,6 +312,23 @@ private:
     bool progressStartedThisRun_ = false;  // shown once per run; closing the window ends it for good
     qint64 progressTypicalMs_ = 0;
     qint64 progressLimitMs_ = 0;     // the run's limit, plus "Keep waiting"
+
+    // Connect on Launch.
+    QAction* connectOnLaunchAction_ = nullptr;
+    QAction* cancelRunAction_ = nullptr;
+    QLabel* onLaunchLabel_ = nullptr;
+    QFormLayout* summaryLayout_ = nullptr;
+    QLabel* countdownLabel_ = nullptr;
+    QTimer* countdownTimer_ = nullptr;      // single shot: the end of the countdown
+    QTimer* countdownTick_ = nullptr;       // refreshes the "Connecting to … in 3 s…" text
+    int launchCountdownMs_ = kLaunchCountdownMs;
+    SkipPredicate launchSkipHeld_;
+    QString countdownName_;                 // the computer the countdown runs for; empty when idle
+    bool launchBegun_ = false;              // beginConnectOnLaunch() runs once per window
+    bool linkHandled_ = false;              // a wakedeck:// link came first: it replaces the countdown
+    bool storeMessage_ = false;             // the last load had a warning or was refused
+    bool rebuildingList_ = false;           // refreshList() is rebuilding: selection changes are not the user's
+    std::optional<TimelineEvent> carriedLine_;  // the countdown's line, kept on the timeline of the run it starts
 };
 
 }  // namespace wakedeck::app

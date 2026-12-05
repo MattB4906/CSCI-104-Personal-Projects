@@ -45,6 +45,9 @@
 #include "engine/TimingHistory.h"
 
 #include <QFileOpenEvent>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 using namespace wakedeck;
 using wakedeck::app::MainWindow;
@@ -261,6 +264,55 @@ std::shared_ptr<SystemLog> useFakeSystem(MainWindow& window) {
 
 int countOf(const std::vector<double>& values, double value) {
     return static_cast<int>(std::count(values.begin(), values.end(), value));
+}
+
+// ---- Connect on Launch (1.4) ----
+
+// The first action of the window whose text is `text`, as the menus show it.
+QAction* actionWithText(QWidget& window, const QString& text) {
+    const auto actions = window.findChildren<QAction*>();
+    for (QAction* action : actions) {
+        if (action->text() == text) return action;
+    }
+    return nullptr;
+}
+
+// While it lives, rejects every modal dialog that opens (the editor, a question,
+// a file dialog, a message box), so a test can trigger the menu items that open one.
+class ModalCloser {
+public:
+    ModalCloser() {
+        timer_.setInterval(10);
+        QObject::connect(&timer_, &QTimer::timeout, [this] {
+            if (QWidget* modal = QApplication::activeModalWidget()) {
+                ++closed;
+                if (auto* dialog = qobject_cast<QDialog*>(modal)) {
+                    dialog->reject();
+                } else {
+                    modal->close();
+                }
+            }
+        });
+        timer_.start();
+    }
+    int closed = 0;
+
+private:
+    QTimer timer_;
+};
+
+// The Connect on Launch mark lives in the shared test settings: every test that
+// sets it removes it again, so no other test sees a marked computer.
+auto clearLaunchMarkAfterwards() {
+    QSettings().remove(QLatin1String(MainWindow::kConnectOnLaunchKey));
+    return qScopeGuard([] { QSettings().remove(QLatin1String(MainWindow::kConnectOnLaunchKey)); });
+}
+
+// Counts the Wake & Connect runs a window finishes.
+std::shared_ptr<int> countRuns(MainWindow& window) {
+    auto runs = std::make_shared<int>(0);
+    QObject::connect(&window, &MainWindow::runFinished, &window, [runs](Outcome) { ++*runs; });
+    return runs;
 }
 
 }  // namespace
@@ -2257,6 +2309,544 @@ private slots:
         QCOMPARE(window.importMoonlightHosts({mh}, true), 1);
         QVERIFY(window.profileCheckBadge(QStringLiteral("Delta")).isEmpty());
         QCOMPARE(findItem(QStringLiteral("Delta"))->text(), QStringLiteral("Delta"));
+    }
+
+    // ---- 1.4 F1: Connect on Launch ----
+
+    void connectOnLaunchCountsDownThenRuns() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("A"), true, true), sampleProfile(QStringLiteral("B"), true, true)}, nullptr));
+        auto script = std::make_shared<Script>();
+        MainWindow window(store, fakeFactories(script));
+        const auto finished = countRuns(window);
+        QVERIFY(window.setConnectOnLaunch(QStringLiteral("b")));  // names compare without case; the saved name is kept
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("B"));
+        QVERIFY(!window.setConnectOnLaunch(QStringLiteral("Nope")));
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("B"));
+        QVERIFY(!window.isCountingDown());  // building a window or marking never starts it
+        QCOMPARE(window.currentProfile()->name, QStringLiteral("A"));
+
+        window.setLaunchCountdownMs(200);
+        window.beginConnectOnLaunch();
+        QVERIFY(window.isCountingDown());
+        QVERIFY(!window.isRunning());
+        QCOMPARE(window.currentProfile()->name, QStringLiteral("B"));
+        QCOMPARE(window.launchCountdownText(), QStringLiteral("Connecting to B in 1 s…"));
+        auto* cancel = window.findChild<QPushButton*>(QStringLiteral("cancelButton"));
+        QVERIFY(cancel != nullptr);
+        QVERIFY(!cancel->isHidden());
+        QVERIFY(cancel->isEnabled());
+        QTest::qWait(50);
+        QVERIFY(window.isCountingDown());
+        QCOMPARE(script->probesCreated, 0);  // nothing is checked or sent during the countdown
+        QCOMPARE(script->wakersCreated, 0);
+
+        QTRY_COMPARE_WITH_TIMEOUT(*finished, 1, 3000);
+        QVERIFY(!window.isCountingDown());
+        QVERIFY(window.launchCountdownText().isEmpty());
+        QCOMPARE(script->probesCreated, 1);
+        QCOMPARE(window.currentProfile()->name, QStringLiteral("B"));
+        const QStringList lines = window.timelineTexts();
+        QVERIFY2(lines.size() >= 2 && lines[0].endsWith(QStringLiteral("Connect on launch: B in 1 second (Cancel to stay in WakeDeck)")) &&
+                     lines[1].contains(QStringLiteral("Checking")),
+                 qPrintable(lines.join(QLatin1Char('\n'))));
+        QTest::qWait(100);
+        QCOMPARE(*finished, 1);
+    }
+
+    void connectOnLaunchSaysWhatItWillDo() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("Living Room PC"), true, true)}, nullptr));
+        auto script = std::make_shared<Script>();
+        MainWindow window(store, fakeFactories(script));
+        QVERIFY(window.setConnectOnLaunch(QStringLiteral("Living Room PC")));
+        QVERIFY(window.launchCountdownText().isEmpty());
+        window.beginConnectOnLaunch();  // the real length, 3 seconds
+        QVERIFY(window.isCountingDown());
+        QCOMPARE(window.launchCountdownText(), QStringLiteral("Connecting to Living Room PC in 3 s…"));
+        QVERIFY2(window.timelineTexts().constLast().endsWith(
+                     QStringLiteral("  Connect on launch: Living Room PC in 3 seconds (Cancel to stay in WakeDeck)")),
+                 qPrintable(window.timelineTexts().join(QLatin1Char('\n'))));
+        window.cancelLaunchCountdown();
+        QVERIFY(!window.isCountingDown());
+        QVERIFY(window.launchCountdownText().isEmpty());
+        QVERIFY2(window.timelineTexts().constLast().endsWith(QStringLiteral("  Connect on launch cancelled")),
+                 qPrintable(window.timelineTexts().join(QLatin1Char('\n'))));
+        QCOMPARE(script->probesCreated, 0);
+        window.cancelLaunchCountdown();  // nothing to cancel: no second line
+        QCOMPARE(window.timelineTexts().filter(QStringLiteral("Connect on launch cancelled")).size(), 1);
+        window.beginConnectOnLaunch();  // once per window
+        QVERIFY(!window.isCountingDown());
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("Living Room PC"));  // cancelling keeps the mark
+    }
+
+    void connectOnLaunchEndsWithoutARun_data() {
+        QTest::addColumn<QString>("ending");
+        QTest::addColumn<int>("runs");  // Wake & Connect runs the ending itself starts
+        const char* const noRun[] = {"cancel button", "run menu cancel", "escape", "cancelRun", "another computer",
+                                     "check now", "wake only", "open client", "check all", "check link",
+                                     "new computer", "edit computer", "duplicate computer", "delete computer",
+                                     "import profile", "import from moonlight", "load example", "move up",
+                                     "how waking works", "about", "close window", "quit"};
+        for (const char* ending : noRun) QTest::newRow(ending) << QString::fromLatin1(ending) << 0;
+        QTest::newRow("wake and connect") << QStringLiteral("wake and connect") << 1;
+        QTest::newRow("dock menu") << QStringLiteral("dock menu") << 1;
+    }
+
+    void connectOnLaunchEndsWithoutARun() {
+        QFETCH(QString, ending);
+        QFETCH(int, runs);
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("A"), true, true), sampleProfile(QStringLiteral("B"), true, true)}, nullptr));
+        auto script = std::make_shared<Script>();
+        MainWindow window(store, fakeFactories(script));
+        window.setQuitHook([] {});
+        auto fakeDock = std::make_unique<FakeDockMenu>();
+        FakeDockMenu* dock = fakeDock.get();
+        window.setDockMenu(std::move(fakeDock));
+        window.setMoonlightReader([] {
+            MoonlightReadResult result;
+            result.ok = true;
+            MoonlightHost host;
+            host.name = QStringLiteral("Office PC");
+            host.localAddress = QStringLiteral("192.0.2.20");
+            result.hosts.push_back(host);
+            return result;
+        });
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto finished = countRuns(window);
+        QVERIFY(window.setConnectOnLaunch(QStringLiteral("B")));
+        window.setLaunchCountdownMs(150);
+        window.beginConnectOnLaunch();
+        QVERIFY(window.isCountingDown());
+        QCOMPARE(window.currentProfile()->name, QStringLiteral("B"));
+        ModalCloser closer;
+
+        auto trigger = [&window](const QString& text) {
+            QAction* action = actionWithText(window, text);
+            if (action) action->trigger();
+            return action != nullptr;
+        };
+        if (ending == QLatin1String("cancel button")) {
+            QTest::mouseClick(window.findChild<QPushButton*>(QStringLiteral("cancelButton")), Qt::LeftButton);
+        } else if (ending == QLatin1String("run menu cancel")) {
+            QVERIFY(window.findChild<QAction*>(QStringLiteral("cancelRunAction")) != nullptr);
+            window.findChild<QAction*>(QStringLiteral("cancelRunAction"))->trigger();
+        } else if (ending == QLatin1String("escape")) {
+            QTest::keyClick(&window, Qt::Key_Escape);
+        } else if (ending == QLatin1String("cancelRun")) {
+            window.cancelRun();
+        } else if (ending == QLatin1String("another computer")) {
+            window.selectProfile(QStringLiteral("A"));
+        } else if (ending == QLatin1String("wake and connect")) {
+            window.startWakeAndConnect();
+        } else if (ending == QLatin1String("check now")) {
+            window.startCheckOnly();
+        } else if (ending == QLatin1String("wake only")) {
+            window.startWakeOnly();
+        } else if (ending == QLatin1String("open client")) {
+            window.startOpenClient();
+        } else if (ending == QLatin1String("check all")) {
+            QVERIFY(window.findChild<QAction*>(QStringLiteral("checkAllAction")) != nullptr);
+            window.findChild<QAction*>(QStringLiteral("checkAllAction"))->trigger();
+        } else if (ending == QLatin1String("check link")) {
+            QVERIFY(window.openUrl(QUrl(QStringLiteral("wakedeck://check/A"))));
+        } else if (ending == QLatin1String("dock menu")) {
+            emit dock->connectRequested(QStringLiteral("A"));
+        } else if (ending == QLatin1String("new computer")) {
+            QVERIFY(trigger(QStringLiteral("&New Computer…")));
+        } else if (ending == QLatin1String("edit computer")) {
+            QVERIFY(trigger(QStringLiteral("&Edit Computer…")));
+        } else if (ending == QLatin1String("duplicate computer")) {
+            QVERIFY(trigger(QStringLiteral("&Duplicate Computer…")));
+        } else if (ending == QLatin1String("delete computer")) {
+            QVERIFY(trigger(QStringLiteral("&Delete Computer")));
+        } else if (ending == QLatin1String("import profile")) {
+            QVERIFY(trigger(QStringLiteral("&Import Profile…")));
+        } else if (ending == QLatin1String("import from moonlight")) {
+            QVERIFY(trigger(QStringLiteral("Import from &Moonlight…")));
+        } else if (ending == QLatin1String("load example")) {
+            QVERIFY(trigger(QStringLiteral("Load E&xample")));
+        } else if (ending == QLatin1String("move up")) {
+            window.selectProfile(QStringLiteral("B"));
+            QVERIFY(trigger(QStringLiteral("Move &Up")));
+        } else if (ending == QLatin1String("how waking works")) {
+            QVERIFY(trigger(QStringLiteral("How Waking &Works")));
+        } else if (ending == QLatin1String("about")) {
+            QVERIFY(trigger(QStringLiteral("&About WakeDeck")));
+        } else if (ending == QLatin1String("close window")) {
+            window.close();
+        } else if (ending == QLatin1String("quit")) {
+            window.quitApplication();
+        } else {
+            QFAIL(qPrintable(ending));
+        }
+        QVERIFY2(!window.isCountingDown(), qPrintable(ending));
+        QVERIFY(window.launchCountdownText().isEmpty());
+        if (runs > 0) QTRY_COMPARE_WITH_TIMEOUT(*finished, runs, 3000);
+        QTest::qWait(400);  // well past the end of the countdown
+        QCOMPARE(*finished, runs);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isRunning(), 3000);
+        // A message box that is not modal on macOS (About) is closed by hand.
+        const auto topLevels = QApplication::topLevelWidgets();
+        for (QWidget* widget : topLevels) {
+            if (widget != &window && widget->isVisible()) widget->close();
+        }
+    }
+
+    void holdingOptionSkipsConnectOnLaunch() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("PC"), true, true)}, nullptr));
+        auto script = std::make_shared<Script>();
+        MainWindow window(store, fakeFactories(script));
+        const auto finished = countRuns(window);
+        QVERIFY(window.setConnectOnLaunch(QStringLiteral("PC")));
+        int asked = 0;
+        window.setLaunchSkipPredicate([&asked] {
+            ++asked;
+            return true;
+        });
+        window.setLaunchCountdownMs(50);
+        window.beginConnectOnLaunch();
+        QCOMPARE(asked, 1);
+        QVERIFY(!window.isCountingDown());
+        QVERIFY2(window.timelineTexts().constLast().endsWith(QStringLiteral("  Connect on launch skipped (Option key held)")),
+                 qPrintable(window.timelineTexts().join(QLatin1Char('\n'))));
+        QTest::qWait(200);
+        QCOMPARE(*finished, 0);
+        QCOMPARE(script->probesCreated, 0);
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("PC"));  // skipping once keeps the mark
+    }
+
+    void aLinkAtLaunchRunsOnlyItsOwnAction() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("A"), true, true), sampleProfile(QStringLiteral("B"), true, true)}, nullptr));
+        {
+            // A link that arrives during the countdown.
+            auto script = std::make_shared<Script>();
+            MainWindow window(store, fakeFactories(script));
+            const auto finished = countRuns(window);
+            QVERIFY(window.setConnectOnLaunch(QStringLiteral("B")));
+            window.setLaunchCountdownMs(150);
+            window.beginConnectOnLaunch();
+            QVERIFY(window.isCountingDown());
+            std::optional<bool> ready;
+            QObject::connect(&window, &MainWindow::checkFinished, [&ready](bool r) { ready = r; });
+            QVERIFY(window.openUrl(QUrl(QStringLiteral("wakedeck://check/A"))));
+            QVERIFY(!window.isCountingDown());
+            QCOMPARE(window.currentProfile()->name, QStringLiteral("A"));
+            QVERIFY(QTest::qWaitFor([&ready] { return ready.has_value(); }, 3000));
+            QTest::qWait(300);
+            QCOMPARE(*finished, 0);
+            QCOMPARE(script->probesCreated, 1);
+        }
+        {
+            // A link handled before the window is asked to begin: no countdown at all.
+            auto script = std::make_shared<Script>();
+            MainWindow window(store, fakeFactories(script));
+            const auto finished = countRuns(window);
+            QVERIFY(window.setConnectOnLaunch(QStringLiteral("B")));
+            window.setLaunchCountdownMs(50);
+            QVERIFY(window.openUrl(QUrl(QStringLiteral("wakedeck://connect/A"))));
+            window.beginConnectOnLaunch();
+            QVERIFY(!window.isCountingDown());
+            QTRY_COMPARE_WITH_TIMEOUT(*finished, 1, 3000);
+            QTest::qWait(300);
+            QCOMPARE(*finished, 1);
+            QCOMPARE(script->probesCreated, 1);
+            QCOMPARE(window.currentProfile()->name, QStringLiteral("A"));
+        }
+        {
+            // A link that names no saved computer still replaces the countdown.
+            auto script = std::make_shared<Script>();
+            MainWindow window(store, fakeFactories(script));
+            const auto finished = countRuns(window);
+            QVERIFY(window.setConnectOnLaunch(QStringLiteral("B")));
+            window.setLaunchCountdownMs(50);
+            QVERIFY(!window.openUrl(QUrl(QStringLiteral("wakedeck://connect/Nope"))));
+            window.beginConnectOnLaunch();
+            QVERIFY(!window.isCountingDown());
+            QTest::qWait(200);
+            QCOMPARE(*finished, 0);
+            QCOMPARE(script->probesCreated, 0);
+        }
+    }
+
+    void connectOnLaunchForAComputerThatNoLongerExists() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("A"), true, true)}, nullptr));
+        QSettings().setValue(QLatin1String(MainWindow::kConnectOnLaunchKey), QStringLiteral("Gone PC"));
+        auto script = std::make_shared<Script>();
+        MainWindow window(store, fakeFactories(script));
+        const auto finished = countRuns(window);
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("Gone PC"));
+        window.setLaunchCountdownMs(50);
+        window.beginConnectOnLaunch();
+        QVERIFY(!window.isCountingDown());
+        QVERIFY2(window.timelineTexts().constLast().endsWith(
+                     QStringLiteral("  Connect on launch: \"Gone PC\" no longer exists; the mark was removed")),
+                 qPrintable(window.timelineTexts().join(QLatin1Char('\n'))));
+        QVERIFY(!QSettings().contains(QLatin1String(MainWindow::kConnectOnLaunchKey)));
+        QVERIFY(window.connectOnLaunchName().isEmpty());
+        QTest::qWait(200);
+        QCOMPARE(*finished, 0);
+        QCOMPARE(script->probesCreated, 0);
+    }
+
+    void connectOnLaunchWaitsForAStoreMessage() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        const QString skipped = QStringLiteral("  Connect on launch skipped: WakeDeck has a message about your saved computers");
+        auto expectSkipped = [&skipped](const QString& path) {
+            QSettings().setValue(QLatin1String(MainWindow::kConnectOnLaunchKey), QStringLiteral("PC"));
+            auto script = std::make_shared<Script>();
+            MainWindow window(ProfileStore(path), fakeFactories(script));
+            const auto finished = countRuns(window);
+            window.setLaunchCountdownMs(50);
+            window.beginConnectOnLaunch();
+            if (window.isCountingDown()) return QStringLiteral("counting down");
+            if (!window.timelineTexts().constLast().endsWith(skipped)) return window.timelineTexts().join(QLatin1Char('\n'));
+            QTest::qWait(150);
+            if (*finished != 0 || script->probesCreated != 0) return QStringLiteral("something ran");
+            if (window.connectOnLaunchName() != QLatin1String("PC")) return QStringLiteral("the mark was changed");
+            return QString();
+        };
+        QTemporaryDir dir;
+        // One unreadable entry skipped, the marked computer itself read fine.
+        const QString partly = dir.filePath(QStringLiteral("partly.json"));
+        {
+            QJsonArray entries;
+            entries.append(toJson(sampleProfile(QStringLiteral("PC"), true, true)));
+            entries.append(QJsonObject{{QStringLiteral("name"), QStringLiteral("Broken")}});
+            QJsonObject root;
+            root.insert(QStringLiteral("schemaVersion"), Profile::kSchemaVersion);
+            root.insert(QStringLiteral("profiles"), entries);
+            QFile file(partly);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QJsonDocument(root).toJson());
+        }
+        QString problem = expectSkipped(partly);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        // A damaged file, moved aside.
+        const QString damaged = dir.filePath(QStringLiteral("damaged.json"));
+        {
+            QFile file(damaged);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("this is not json");
+        }
+        problem = expectSkipped(damaged);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+        // A file written by a newer WakeDeck, refused and left alone.
+        const QString newer = dir.filePath(QStringLiteral("newer.json"));
+        {
+            QFile file(newer);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("{\"schemaVersion\": 99, \"profiles\": []}");
+        }
+        problem = expectSkipped(newer);
+        QVERIFY2(problem.isEmpty(), qPrintable(problem));
+    }
+
+    void theLaunchMarkFollowsTheComputer() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("A"), true, true), sampleProfile(QStringLiteral("B"), true, true),
+                            sampleProfile(QStringLiteral("C"), true, true)},
+                           nullptr));
+        MainWindow window(store, fakeFactories(std::make_shared<Script>()));
+        QVERIFY(window.setConnectOnLaunch(QStringLiteral("A")));
+
+        Profile renamed = sampleProfile(QStringLiteral("A2"), true, true);
+        QVERIFY(window.updateProfile(QStringLiteral("A"), renamed));
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("A2"));  // a rename moves the mark
+
+        renamed.name = QStringLiteral("a2");
+        QVERIFY(window.updateProfile(QStringLiteral("A2"), renamed));
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("a2"));  // so does a change of case only
+
+        QVERIFY(window.duplicateProfile(QStringLiteral("a2")));
+        QVERIFY(findProfile(window.profiles(), QStringLiteral("a2 Copy")) != nullptr);
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("a2"));  // the copy is not marked
+
+        Profile replacement = sampleProfile(QStringLiteral("A2"), false, false);
+        QVERIFY(window.addProfile(replacement));  // a computer of the same name replaces it
+        QVERIFY2(sameProfileName(window.connectOnLaunchName(), QStringLiteral("a2")), qPrintable(window.connectOnLaunchName()));
+        MoonlightHost host;
+        host.name = QStringLiteral("A2");
+        host.localAddress = QStringLiteral("192.0.2.30");
+        QCOMPARE(window.importMoonlightHosts({host}, true), 1);  // replaced by an import
+        QVERIFY2(sameProfileName(window.connectOnLaunchName(), QStringLiteral("a2")), qPrintable(window.connectOnLaunchName()));
+
+        Profile otherRenamed = sampleProfile(QStringLiteral("C2"), true, true);
+        QVERIFY(window.updateProfile(QStringLiteral("C"), otherRenamed));  // other computers leave it alone
+        QVERIFY(sameProfileName(window.connectOnLaunchName(), QStringLiteral("a2")));
+        window.selectProfile(QStringLiteral("B"));
+        QVERIFY(window.removeCurrentProfile());
+        QVERIFY(sameProfileName(window.connectOnLaunchName(), QStringLiteral("a2")));
+
+        window.selectProfile(QStringLiteral("a2"));
+        QVERIFY(window.removeCurrentProfile());
+        QVERIFY(window.connectOnLaunchName().isEmpty());  // deleting the computer clears the mark
+        QVERIFY(!QSettings().contains(QLatin1String(MainWindow::kConnectOnLaunchKey)));
+    }
+
+    void theLaunchMarkIsRememberedAndBeginsOnce() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("A"), true, true), sampleProfile(QStringLiteral("PC"), true, true)}, nullptr));
+        {
+            MainWindow first(store, fakeFactories(std::make_shared<Script>()));
+            QVERIFY(first.setConnectOnLaunch(QStringLiteral("PC")));
+        }
+        auto script = std::make_shared<Script>();
+        MainWindow window(store, fakeFactories(script));
+        const auto finished = countRuns(window);
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("PC"));
+        window.selectProfile(QStringLiteral("PC"));
+        QVERIFY(window.findChild<QAction*>(QStringLiteral("connectOnLaunchAction"))->isChecked());
+        window.setLaunchCountdownMs(100);
+        window.beginConnectOnLaunch();
+        window.beginConnectOnLaunch();  // a second call does nothing
+        QVERIFY(window.isCountingDown());
+        QCOMPARE(window.timelineTexts().filter(QStringLiteral("Connect on launch:")).size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(*finished, 1, 3000);
+        window.beginConnectOnLaunch();  // nor does a later one
+        QVERIFY(!window.isCountingDown());
+        QTest::qWait(300);
+        QCOMPARE(*finished, 1);
+        QCOMPARE(script->probesCreated, 1);
+    }
+
+    void anEndedCountdownNeverStartsARun() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("A"), true, true), sampleProfile(QStringLiteral("B"), true, true)}, nullptr));
+        {
+            // Ended before its last tick could be delivered.
+            auto script = std::make_shared<Script>();
+            MainWindow window(store, fakeFactories(script));
+            const auto finished = countRuns(window);
+            QVERIFY(window.setConnectOnLaunch(QStringLiteral("B")));
+            window.setLaunchCountdownMs(0);
+            window.beginConnectOnLaunch();
+            QVERIFY(window.isCountingDown());
+            window.cancelLaunchCountdown();
+            QTest::qWait(200);
+            QCOMPARE(*finished, 0);
+            QCOMPARE(script->probesCreated, 0);
+        }
+        {
+            // The marked computer deleted during the countdown: nothing runs, not even for another one.
+            auto script = std::make_shared<Script>();
+            MainWindow window(store, fakeFactories(script));
+            const auto finished = countRuns(window);
+            QVERIFY(window.setConnectOnLaunch(QStringLiteral("B")));
+            window.setLaunchCountdownMs(50);
+            window.beginConnectOnLaunch();
+            QVERIFY(window.removeCurrentProfile());
+            QVERIFY(!window.isCountingDown());
+            QTest::qWait(200);
+            QCOMPARE(*finished, 0);
+            QCOMPARE(script->probesCreated, 0);
+        }
+        {
+            // The mark moved to another computer during the countdown: the countdown ends.
+            QVERIFY(store.save({sampleProfile(QStringLiteral("A"), true, true), sampleProfile(QStringLiteral("B"), true, true)}, nullptr));
+            auto script = std::make_shared<Script>();
+            MainWindow window(store, fakeFactories(script));
+            const auto finished = countRuns(window);
+            QVERIFY(window.setConnectOnLaunch(QStringLiteral("B")));
+            window.setLaunchCountdownMs(50);
+            window.beginConnectOnLaunch();
+            QVERIFY(window.setConnectOnLaunch(QStringLiteral("A")));
+            QVERIFY(!window.isCountingDown());
+            QTest::qWait(200);
+            QCOMPARE(*finished, 0);
+        }
+    }
+
+    void connectOnLaunchMenuFollowsTheSelection() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        {
+            MainWindow empty(ProfileStore(dir.filePath(QStringLiteral("empty.json"))), fakeFactories(std::make_shared<Script>()));
+            auto* action = empty.findChild<QAction*>(QStringLiteral("connectOnLaunchAction"));
+            QVERIFY(action != nullptr);
+            QCOMPARE(action->text(), QStringLiteral("Connect on &Launch"));
+            QVERIFY(action->isCheckable());
+            QCOMPARE(action->menuRole(), QAction::NoRole);
+            QVERIFY(!action->isEnabled());  // no computer selected
+        }
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("A"), true, true), sampleProfile(QStringLiteral("B"), true, true)}, nullptr));
+        MainWindow window(store, fakeFactories(std::make_shared<Script>()));
+        auto* action = window.findChild<QAction*>(QStringLiteral("connectOnLaunchAction"));
+        QVERIFY(action != nullptr);
+        window.selectProfile(QStringLiteral("A"));
+        QVERIFY(action->isEnabled());
+        QVERIFY(!action->isChecked());
+        action->trigger();  // as a click in the menu would
+        QVERIFY(action->isChecked());
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("A"));
+        window.selectProfile(QStringLiteral("B"));
+        QVERIFY(!action->isChecked());
+        action->trigger();  // moves the mark
+        QVERIFY(action->isChecked());
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("B"));
+        window.selectProfile(QStringLiteral("A"));
+        QVERIFY(!action->isChecked());
+        window.selectProfile(QStringLiteral("B"));
+        QVERIFY(action->isChecked());
+        action->trigger();  // unchecking clears it
+        QVERIFY(!action->isChecked());
+        QVERIFY(window.connectOnLaunchName().isEmpty());
+    }
+
+    void sidebarAndDetailsShowTheLaunchMark() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("A"), false, false), sampleProfile(QStringLiteral("B"), false, false)}, nullptr));
+        auto script = std::make_shared<Script>();
+        MainWindow window(store, fakeFactories(script));
+        auto* list = window.findChild<QListWidget*>(QStringLiteral("profileList"));
+        QVERIFY(list != nullptr);
+        QVERIFY(window.setConnectOnLaunch(QStringLiteral("A")));
+        QCOMPARE(list->item(0)->text(), QStringLiteral("A · on launch"));
+        QCOMPARE(list->item(0)->data(Qt::UserRole).toString(), QStringLiteral("A"));
+        QCOMPARE(list->item(1)->text(), QStringLiteral("B"));
+        window.selectProfile(QStringLiteral("A"));
+        QCOMPARE(window.onLaunchDetailsText(), QStringLiteral("On launch: WakeDeck connects to this computer"));
+        window.selectProfile(QStringLiteral("B"));
+        QVERIFY(window.onLaunchDetailsText().isEmpty());
+
+        bool checked = false;
+        QObject::connect(&window, &MainWindow::checkAllFinished, [&checked](int, int) { checked = true; });
+        window.startCheckAll();
+        QTRY_VERIFY(checked);
+        QCOMPARE(list->item(0)->text(), QStringLiteral("A · on launch — ready"));
+        QCOMPARE(list->item(1)->text(), QStringLiteral("B — ready"));
+        window.selectProfile(QStringLiteral("a"));
+        QCOMPARE(window.currentProfile()->name, QStringLiteral("A"));
+        QCOMPARE(window.onLaunchDetailsText(), QStringLiteral("On launch: WakeDeck connects to this computer"));
+        QVERIFY(window.setConnectOnLaunch(QString()));
+        QCOMPARE(list->item(0)->text(), QStringLiteral("A — ready"));
+        QVERIFY(window.onLaunchDetailsText().isEmpty());
     }
 };
 

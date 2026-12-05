@@ -57,5 +57,8 @@ int main(int argc, char** argv) {
     FileOpenFilter filter(&window);
     app.installEventFilter(&filter);
     window.show();
+    // Connect on Launch, once per start of the app; a wakedeck:// link that
+    // opened WakeDeck arrives through the event loop and replaces it.
+    window.beginConnectOnLaunch();
     return app.exec();
 }

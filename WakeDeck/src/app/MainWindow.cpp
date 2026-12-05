@@ -13,6 +13,7 @@
 #include <QGroupBox>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
@@ -27,6 +28,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <utility>
 
 #include "ProfileEditorDialog.h"
@@ -76,6 +78,8 @@ MainWindow::MainWindow(ProfileStore store, FactoriesFor factoriesFor, QWidget* p
     setDockProgress(makeDefaultDockProgress());
     setDockMenu(makeDefaultDockMenu());
     isAppActive_ = [] { return QGuiApplication::applicationState() == Qt::ApplicationActive; };
+    // Option is Qt's Alt modifier on macOS; asked at the moment of launch, not from a key event.
+    launchSkipHeld_ = [] { return QGuiApplication::queryKeyboardModifiers().testFlag(Qt::AltModifier); };
     clientWatcher_ = new ProcessWatcher(this);
     connect(clientWatcher_, &ProcessWatcher::exited, this, &MainWindow::onClientExited);
     setWindowTitle(QStringLiteral("WakeDeck"));
@@ -138,6 +142,11 @@ void MainWindow::buildUi() {
         // The timeline and the facts belong to one computer; selecting another
         // one must not leave them, or the Locate button, in place.
         const Profile* selected = currentProfile();
+        // Choosing another computer ends a Connect on Launch countdown; a list
+        // being rebuilt with the same selection does not.
+        if (!rebuildingList_ && isCountingDown() && (!selected || !sameProfileName(selected->name, countdownName_))) {
+            cancelLaunchCountdown();
+        }
         if (!isRunning() && (!selected || !sameProfileName(selected->name, runProfileName_))) resetRunDisplay();
         refreshDetails();
     });
@@ -167,6 +176,7 @@ void MainWindow::buildUi() {
     detailsLayout->addWidget(nameLabel_);
 
     auto* summary = new QFormLayout;
+    summaryLayout_ = summary;
     checkLabel_ = new QLabel(details_);
     wakeLabel_ = new QLabel(details_);
     clientLabel_ = new QLabel(details_);
@@ -175,6 +185,10 @@ void MainWindow::buildUi() {
     summary->addRow(QStringLiteral("Check:"), checkLabel_);
     summary->addRow(QStringLiteral("Wake:"), wakeLabel_);
     summary->addRow(QStringLiteral("Client:"), clientLabel_);
+    onLaunchLabel_ = new QLabel(QStringLiteral("WakeDeck connects to this computer"), details_);
+    onLaunchLabel_->setObjectName(QStringLiteral("onLaunchLabel"));
+    summary->addRow(QStringLiteral("On launch:"), onLaunchLabel_);
+    summary->setRowVisible(onLaunchLabel_, false);
     summary->addRow(QStringLiteral("Notes:"), notesLabel_);
     detailsLayout->addLayout(summary);
 
@@ -191,6 +205,7 @@ void MainWindow::buildUi() {
     wakeOnlyButton_ = new QPushButton(QStringLiteral("Wake only"), details_);
     openClientButton_ = new QPushButton(QStringLiteral("Open client"), details_);
     cancelButton_ = new QPushButton(QStringLiteral("Cancel"), details_);
+    cancelButton_->setObjectName(QStringLiteral("cancelButton"));
     keepWaitingButton_ = new QPushButton(QStringLiteral("Keep waiting 1:00"), details_);
     actions->addWidget(wakeConnectButton_, 2);
     actions->addWidget(checkButton_);
@@ -209,6 +224,18 @@ void MainWindow::buildUi() {
     // The two facts, always side by side so they are never confused.
     auto* facts = new QGroupBox(QStringLiteral("This run"), details_);
     auto* factsLayout = new QFormLayout(facts);
+    // Connect on Launch: "Connecting to Living Room PC in 3 s…" while the countdown runs.
+    countdownLabel_ = new QLabel(facts);
+    countdownLabel_->setObjectName(QStringLiteral("launchCountdown"));
+    factsLayout->addRow(countdownLabel_);
+    factsLayout->setRowVisible(countdownLabel_, false);
+    countdownTimer_ = new QTimer(this);
+    countdownTimer_->setSingleShot(true);
+    countdownTimer_->setTimerType(Qt::PreciseTimer);
+    connect(countdownTimer_, &QTimer::timeout, this, &MainWindow::onCountdownEnded);
+    countdownTick_ = new QTimer(this);
+    countdownTick_->setInterval(200);
+    connect(countdownTick_, &QTimer::timeout, this, &MainWindow::updateCountdownDisplay);
     wakeStatus_ = new QLabel(facts);
     wakeStatus_->setObjectName(QStringLiteral("wakeStatus"));
     serviceStatus_ = new QLabel(facts);
@@ -289,14 +316,33 @@ void MainWindow::buildMenus() {
     QAction* deleteAction = file->addAction(QStringLiteral("&Delete Computer"), this, &MainWindow::deleteCurrent);
     deleteAction->setMenuRole(QAction::NoRole);
     file->addSeparator();
-    moveUpAction_ = file->addAction(QStringLiteral("Move &Up"), this, [this] { moveCurrentProfile(-1); });
+    moveUpAction_ = file->addAction(QStringLiteral("Move &Up"), this, [this] {
+        cancelLaunchCountdown();
+        moveCurrentProfile(-1);
+    });
     moveUpAction_->setObjectName(QStringLiteral("moveUpAction"));
     moveUpAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Up));
     moveUpAction_->setMenuRole(QAction::NoRole);
-    moveDownAction_ = file->addAction(QStringLiteral("Move &Down"), this, [this] { moveCurrentProfile(1); });
+    moveDownAction_ = file->addAction(QStringLiteral("Move &Down"), this, [this] {
+        cancelLaunchCountdown();
+        moveCurrentProfile(1);
+    });
     moveDownAction_->setObjectName(QStringLiteral("moveDownAction"));
     moveDownAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_Down));
     moveDownAction_->setMenuRole(QAction::NoRole);
+    file->addSeparator();
+    connectOnLaunchAction_ = file->addAction(QStringLiteral("Connect on &Launch"));
+    connectOnLaunchAction_->setObjectName(QStringLiteral("connectOnLaunchAction"));
+    connectOnLaunchAction_->setMenuRole(QAction::NoRole);
+    connectOnLaunchAction_->setCheckable(true);
+    connectOnLaunchAction_->setToolTip(
+        QStringLiteral("When WakeDeck opens, it starts Wake & Connect for this computer after a short countdown that you can "
+                       "cancel. Hold Option while it opens to skip it once."));
+    connect(connectOnLaunchAction_, &QAction::triggered, this, [this](bool checked) {
+        const Profile* profile = currentProfile();
+        if (!profile) return;
+        setConnectOnLaunch(checked ? profile->name : QString());
+    });
     file->addSeparator();
     QAction* importProfile = file->addAction(QStringLiteral("&Import Profile…"), this, &MainWindow::importProfile);
     importProfile->setMenuRole(QAction::NoRole);
@@ -306,6 +352,7 @@ void MainWindow::buildMenus() {
     QAction* exportCurrent = file->addAction(QStringLiteral("E&xport Profile…"), this, &MainWindow::exportCurrent);
     exportCurrent->setMenuRole(QAction::NoRole);
     QAction* loadExampleAction = file->addAction(QStringLiteral("Load E&xample"), this, [this] {
+        cancelLaunchCountdown();
         QString error;
         if (!loadExample(&error)) showError(QStringLiteral("Could not load the example"), error);
     });
@@ -331,8 +378,9 @@ void MainWindow::buildMenus() {
     QAction* openClient = run->addAction(QStringLiteral("&Open Client"), this, &MainWindow::startOpenClient);
     openClient->setMenuRole(QAction::NoRole);
     run->addSeparator();
-    QAction* cancel = run->addAction(QStringLiteral("Cancel"), this, &MainWindow::cancelRun);
-    cancel->setMenuRole(QAction::NoRole);
+    cancelRunAction_ = run->addAction(QStringLiteral("Cancel"), this, &MainWindow::cancelRun);
+    cancelRunAction_->setObjectName(QStringLiteral("cancelRunAction"));
+    cancelRunAction_->setMenuRole(QAction::NoRole);
     run->addSeparator();
     quitWhenClientClosesAction_ = run->addAction(QStringLiteral("&Quit When Client Closes"));
     quitWhenClientClosesAction_->setObjectName(QStringLiteral("quitWhenClientClosesAction"));
@@ -377,6 +425,7 @@ void MainWindow::reloadFromStore() {
         profiles_ = loaded.profiles;
         warning = loaded.warning;
     }
+    storeMessage_ = !warning.isEmpty();
     if (!warning.isEmpty()) {
         if (isVisible()) {
             showError(QStringLiteral("About your saved computers"), warning);
@@ -398,22 +447,19 @@ void MainWindow::showEvent(QShowEvent* event) {
 
 void MainWindow::refreshList() {
     const QString previous = currentProfile() ? currentProfile()->name : QString();
+    rebuildingList_ = true;
     list_->clear();
     for (const Profile& profile : profiles_) {
         auto* item = new QListWidgetItem(list_);
         item->setData(Qt::UserRole, profile.name);
-        const QString badge = profileCheckBadge(profile.name);
-        if (!badge.isEmpty()) {
-            item->setText(QStringLiteral("%1 — %2").arg(profile.name, badge));
-        } else {
-            item->setText(profile.name);
-        }
+        item->setText(listText(profile.name));
     }
     int row = 0;
     for (int i = 0; i < list_->count(); ++i) {
         if (sameProfileName(profileNameAt(i), previous)) row = i;
     }
     if (list_->count() > 0) list_->setCurrentRow(row);
+    rebuildingList_ = false;
     refreshDetails();
     updateDockMenu();
 }
@@ -437,6 +483,7 @@ void MainWindow::refreshDetails() {
                                       "complete, fictional profile.");
         if (!pendingWarnings_.isEmpty()) hint = pendingWarnings_ + QStringLiteral("\n\n") + hint;
         emptyHint_->setText(hint);
+        summaryLayout_->setRowVisible(onLaunchLabel_, false);
         setRunning(isRunning());
         return;
     }
@@ -448,6 +495,7 @@ void MainWindow::refreshDetails() {
                                       : QStringLiteral("none configured (always-on computer)"));
     clientLabel_->setText(describe(profile->client));
     notesLabel_->setText(profile->notes.isEmpty() ? QStringLiteral("–") : profile->notes);
+    summaryLayout_->setRowVisible(onLaunchLabel_, isLaunchMarked(profile->name));
     setRunning(isRunning());  // one place decides which buttons are enabled
 }
 
@@ -504,6 +552,7 @@ bool MainWindow::removeCurrentProfile(QString* error) {
     if (!saveProfiles(error)) return false;
     clearBadge(name);
     forgetHistory(name);
+    forgetLaunchMark(name);
     refreshList();
     return true;
 }
@@ -529,6 +578,7 @@ void MainWindow::selectProfile(const QString& name) {
 }
 
 void MainWindow::addNew() {
+    cancelLaunchCountdown();
     if (!storeWritable(nullptr)) return;
     Profile blank;
     ProfileEditorDialog dialog(blank, true, this);
@@ -536,6 +586,7 @@ void MainWindow::addNew() {
 }
 
 void MainWindow::editCurrent() {
+    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
     if (!profile || isRunning()) return;
     const QString oldName = profile->name;
@@ -554,6 +605,7 @@ void MainWindow::editCurrent() {
 }
 
 void MainWindow::duplicateCurrent() {
+    cancelLaunchCountdown();
     const Profile* current = currentProfile();
     if (!current || !storeWritable(nullptr) || isRunning()) return;
     Profile clone = *current;
@@ -625,12 +677,14 @@ bool MainWindow::updateProfile(const QString& oldName, Profile edited, QString* 
     clearBadge(oldName);
     clearBadge(newName);
     if (renamed) moveHistory(oldName, newName);
+    moveLaunchMark(oldName, newName);  // also a change of case only
     refreshList();
     selectProfile(newName);
     return true;
 }
 
 void MainWindow::deleteCurrent() {
+    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
     if (!profile || isRunning()) return;
     const auto answer = QMessageBox::question(this, QStringLiteral("Delete computer"),
@@ -639,6 +693,7 @@ void MainWindow::deleteCurrent() {
 }
 
 void MainWindow::importProfile() {
+    cancelLaunchCountdown();
     if (!storeWritable(nullptr)) return;
     const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("Import a profile"), QString(),
                                                       QStringLiteral("WakeDeck profiles (*.json);;All files (*)"));
@@ -658,6 +713,7 @@ void MainWindow::importProfile() {
 }
 
 void MainWindow::exportCurrent() {
+    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
     if (!profile) return;
     const QString suggested = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QLatin1Char('/') +
@@ -699,6 +755,7 @@ int MainWindow::importMoonlightHosts(const std::vector<MoonlightHost>& hosts, bo
 }
 
 void MainWindow::importMoonlight() {
+    cancelLaunchCountdown();
     if (!storeWritable(nullptr)) return;
     const auto result = moonlightReader_ ? moonlightReader_() : readMoonlightFile();
     if (!result.ok || result.hosts.empty()) {
@@ -760,6 +817,7 @@ void MainWindow::setDockMenu(std::unique_ptr<DockMenu> dockMenu) {
     dockMenu_ = std::move(dockMenu);
     if (dockMenu_) {
         connect(dockMenu_.get(), &DockMenu::connectRequested, this, [this](const QString& name) {
+            cancelLaunchCountdown();
             if (!isRunning()) {
                 selectProfile(name);
                 startWakeAndConnect();
@@ -781,6 +839,10 @@ void MainWindow::updateDockMenu() {
 }
 
 bool MainWindow::openUrl(const QUrl& url, QString* error) {
+    // A link wins over Connect on Launch: it ends a countdown, and one that
+    // arrives first means the countdown never starts.
+    linkHandled_ = true;
+    cancelLaunchCountdown();
     QString parseError;
     const auto cmd = parseWakeDeckUrl(url, &parseError);
     if (!cmd) {
@@ -851,6 +913,7 @@ void MainWindow::clearBadge(const QString& name) {
 }
 
 void MainWindow::startCheckAll() {
+    cancelLaunchCountdown();
     if (isRunning()) return;
     if (profiles_.empty()) {
         serviceStatus_->setText(QStringLiteral("checked all: 0 of 0 ready"));
@@ -880,7 +943,7 @@ void MainWindow::startCheckAll() {
 
         for (int row = 0; row < list_->count(); ++row) {
             if (sameProfileName(profileNameAt(row), entry.profileName)) {
-                list_->item(row)->setText(QStringLiteral("%1 — %2").arg(entry.profileName, badge));
+                list_->item(row)->setText(listText(profileNameAt(row)));
                 break;
             }
         }
@@ -918,7 +981,8 @@ void MainWindow::setRunning(bool running) {
     checkButton_->setEnabled(!running && profile);
     wakeOnlyButton_->setEnabled(!running && profile && profile->wake.has_value());
     openClientButton_->setEnabled(!running && profile && profile->client.preset != ClientConfig::Preset::None);
-    cancelButton_->setVisible(session_ != nullptr);  // only a full run can be cancelled
+    // Only a full run, or a Connect on Launch countdown, can be cancelled.
+    cancelButton_->setVisible(session_ != nullptr || isCountingDown());
     keepWaitingButton_->setVisible(false);
     editButton_->setEnabled(!running && profile);
     deleteButton_->setEnabled(!running && profile);
@@ -935,6 +999,10 @@ void MainWindow::setRunning(bool running) {
     if (moveDownAction_) moveDownAction_->setEnabled(canAct && profile != nullptr && row >= 0 && row < count - 1);
     if (importMoonlightAction_) importMoonlightAction_->setEnabled(canAct);
     if (checkAllAction_) checkAllAction_->setEnabled(!running && !profiles_.empty());
+    if (connectOnLaunchAction_) {
+        connectOnLaunchAction_->setEnabled(profile != nullptr);
+        connectOnLaunchAction_->setChecked(profile != nullptr && isLaunchMarked(profile->name));
+    }
     updateDockMenu();
 }
 
@@ -976,11 +1044,15 @@ void MainWindow::appendTimeline(const TimelineEvent& event) {
 }
 
 void MainWindow::startWakeAndConnect() {
+    // The countdown's own line, when the countdown is what started this run.
+    const std::optional<TimelineEvent> carried = std::exchange(carriedLine_, std::nullopt);
+    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
     if (!profile || isRunning()) return;
     stopWatchingClient();  // a new run: the previous client no longer quits WakeDeck
     runProfileName_ = profile->name;
     resetRunDisplay();
+    if (carried) appendTimeline(*carried);
     activeAtReady_.reset();
     runClock_.start();
     firstWakeClock_.invalidate();
@@ -1096,6 +1168,7 @@ void MainWindow::showExplanation(const QString& text, bool offerLocate) {
 }
 
 void MainWindow::startCheckOnly() {
+    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
     if (!profile || isRunning()) return;
     beginStep(*profile);
@@ -1138,6 +1211,7 @@ void MainWindow::startCheckOnly() {
 }
 
 void MainWindow::startWakeOnly() {
+    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
     if (!profile || isRunning() || !profile->wake) return;
     beginStep(*profile);
@@ -1161,6 +1235,7 @@ void MainWindow::startWakeOnly() {
 }
 
 void MainWindow::startOpenClient() {
+    cancelLaunchCountdown();
     const Profile* profile = currentProfile();
     if (!profile || isRunning() || profile->client.preset == ClientConfig::Preset::None) return;
     beginStep(*profile);
@@ -1296,10 +1371,12 @@ void MainWindow::keepWaiting() {
 }
 
 void MainWindow::cancelRun() {
+    cancelLaunchCountdown();
     if (session_) session_->cancel();
 }
 
 void MainWindow::quitApplication() {
+    cancelLaunchCountdown();
     stopWatchingClient();
     if (session_) session_->cancel();
     stopProgress();
@@ -1308,6 +1385,7 @@ void MainWindow::quitApplication() {
 }
 
 void MainWindow::locateClient() {
+    cancelLaunchCountdown();
     const Profile* profile = runProfile();  // the computer whose launch failed, never another one
     if (!profile || isRunning()) return;
     const QString start = profile->client.path.isEmpty() ? QStringLiteral("/Applications") : profile->client.path;
@@ -1333,6 +1411,7 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    cancelLaunchCountdown();
     stopProgress();
     QMainWindow::closeEvent(event);
 }
@@ -1477,6 +1556,170 @@ int MainWindow::progressPermille() const {
     return progressBar_->value();
 }
 
+// ---- Connect on Launch ----------------------------------------------------------
+
+namespace {
+
+int countdownSeconds(int ms) {
+    return std::max(1, (ms + 999) / 1000);
+}
+
+}  // namespace
+
+QString MainWindow::connectOnLaunchName() const {
+    return QSettings().value(QLatin1String(kConnectOnLaunchKey)).toString();
+}
+
+bool MainWindow::isLaunchMarked(const QString& name) const {
+    const QString marked = connectOnLaunchName();
+    return !marked.isEmpty() && !name.isEmpty() && sameProfileName(marked, name);
+}
+
+bool MainWindow::setConnectOnLaunch(const QString& name) {
+    if (name.trimmed().isEmpty()) {
+        storeLaunchMark(QString());
+        return true;
+    }
+    const Profile* profile = findProfile(profiles_, name.trimmed());
+    if (!profile) return false;
+    storeLaunchMark(profile->name);  // the computer's own spelling
+    return true;
+}
+
+void MainWindow::storeLaunchMark(const QString& name) {
+    QSettings settings;
+    if (name.isEmpty()) {
+        settings.remove(QLatin1String(kConnectOnLaunchKey));
+    } else {
+        settings.setValue(QLatin1String(kConnectOnLaunchKey), name);
+    }
+    // A countdown for a computer that is no longer the marked one ends here.
+    if (isCountingDown() && !isLaunchMarked(countdownName_)) cancelLaunchCountdown();
+    refreshListTexts();
+    refreshDetails();
+}
+
+void MainWindow::forgetLaunchMark(const QString& name) {
+    if (isLaunchMarked(name)) storeLaunchMark(QString());
+}
+
+void MainWindow::moveLaunchMark(const QString& from, const QString& to) {
+    if (isLaunchMarked(from) && connectOnLaunchName() != to) storeLaunchMark(to);
+}
+
+QString MainWindow::listText(const QString& name) const {
+    QString text = name;
+    if (isLaunchMarked(name)) text += QStringLiteral(" · on launch");
+    const QString badge = profileCheckBadge(name);
+    if (!badge.isEmpty()) text += QStringLiteral(" — %1").arg(badge);
+    return text;
+}
+
+void MainWindow::refreshListTexts() {
+    for (int row = 0; row < list_->count(); ++row) {
+        if (QListWidgetItem* item = list_->item(row)) item->setText(listText(profileNameAt(row)));
+    }
+}
+
+QString MainWindow::onLaunchDetailsText() const {
+    const Profile* profile = currentProfile();
+    if (!profile || !isLaunchMarked(profile->name) || onLaunchLabel_->isHidden()) return {};
+    return QStringLiteral("On launch: %1").arg(onLaunchLabel_->text());
+}
+
+void MainWindow::beginConnectOnLaunch() {
+    if (launchBegun_) return;  // once per start of the app
+    launchBegun_ = true;
+    if (linkHandled_ || isRunning()) return;  // a wakedeck:// link came first: its action replaces the countdown
+    const QString marked = connectOnLaunchName();
+    if (marked.isEmpty()) return;
+    if (storeMessage_) {
+        // The saved computers need the user's attention first; the mark stays.
+        note(QStringLiteral("Connect on launch skipped: WakeDeck has a message about your saved computers"));
+        return;
+    }
+    const Profile* profile = findProfile(profiles_, marked);
+    if (!profile) {
+        storeLaunchMark(QString());
+        note(QStringLiteral("Connect on launch: \"%1\" no longer exists; the mark was removed").arg(marked));
+        return;
+    }
+    if (launchSkipHeld_ && launchSkipHeld_()) {
+        note(QStringLiteral("Connect on launch skipped (Option key held)"));
+        return;
+    }
+    const QString name = profile->name;
+    selectProfile(name);  // before the countdown: selecting another computer ends it
+    runProfileName_ = name;
+    countdownName_ = name;
+    const int seconds = countdownSeconds(launchCountdownMs_);
+    TimelineEvent line;
+    line.at = QDateTime::currentDateTime();
+    line.text = QStringLiteral("Connect on launch: %1 in %2 (Cancel to stay in WakeDeck)")
+                    .arg(name, seconds == 1 ? QStringLiteral("1 second") : QStringLiteral("%1 seconds").arg(seconds));
+    appendTimeline(line);
+    carriedLine_ = line;
+    countdownTimer_->start(launchCountdownMs_);
+    countdownTick_->start();
+    updateCountdownDisplay();
+    setRunning(isRunning());  // shows Cancel
+}
+
+bool MainWindow::isCountingDown() const {
+    return !countdownName_.isEmpty();
+}
+
+void MainWindow::stopCountdown() {
+    countdownTimer_->stop();
+    countdownTick_->stop();
+    countdownName_.clear();
+    carriedLine_.reset();
+    updateCountdownDisplay();
+    setRunning(isRunning());
+}
+
+void MainWindow::cancelLaunchCountdown() {
+    if (!isCountingDown()) return;
+    stopCountdown();
+    note(QStringLiteral("Connect on launch cancelled"));
+}
+
+void MainWindow::onCountdownEnded() {
+    if (!isCountingDown()) return;  // ended by the user before this tick was delivered
+    const QString name = countdownName_;
+    const std::optional<TimelineEvent> line = carriedLine_;
+    stopCountdown();
+    if (isRunning() || !isLaunchMarked(name) || !findProfile(profiles_, name)) return;
+    selectProfile(name);
+    carriedLine_ = line;
+    startWakeAndConnect();
+}
+
+QString MainWindow::launchCountdownText() const {
+    if (!isCountingDown()) return {};
+    const int remaining = countdownTimer_->isActive() ? countdownTimer_->remainingTime() : 0;
+    const int seconds = std::min(countdownSeconds(remaining), countdownSeconds(launchCountdownMs_));
+    return QStringLiteral("Connecting to %1 in %2 s…").arg(countdownName_).arg(seconds);
+}
+
+void MainWindow::updateCountdownDisplay() {
+    countdownLabel_->setText(launchCountdownText());
+    factsLayout_->setRowVisible(countdownLabel_, isCountingDown());
+}
+
+void MainWindow::setLaunchCountdownMs(int ms) {
+    launchCountdownMs_ = std::max(0, ms);
+}
+
+void MainWindow::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Escape && isCountingDown()) {
+        cancelLaunchCountdown();
+        event->accept();
+        return;
+    }
+    QMainWindow::keyPressEvent(event);
+}
+
 // ---- State for tests ----------------------------------------------------------
 
 QStringList MainWindow::timelineTexts() const {
@@ -1532,10 +1775,12 @@ QString MainWindow::howWakingWorksText() {
 }
 
 void MainWindow::showHowWakingWorks() {
+    cancelLaunchCountdown();
     QMessageBox::information(this, QStringLiteral("How waking works"), howWakingWorksText());
 }
 
 void MainWindow::showAbout() {
+    cancelLaunchCountdown();
     QMessageBox::about(this, QStringLiteral("About WakeDeck"),
                        QStringLiteral("<b>WakeDeck %1</b><br>Wake a computer, wait until its service is ready, open your "
                                       "client.<br><br>MIT License. Uses the Qt framework %2 under the GNU LGPL v3, "
