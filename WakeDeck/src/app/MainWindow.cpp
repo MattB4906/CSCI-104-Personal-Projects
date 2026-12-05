@@ -343,6 +343,26 @@ void MainWindow::buildMenus() {
         if (!profile) return;
         setConnectOnLaunch(checked ? profile->name : QString());
     });
+    copyLinkMenu_ = file->addMenu(QStringLiteral("Copy &Link"));
+    copyLinkMenu_->setObjectName(QStringLiteral("copyLinkMenu"));
+    copyLinkMenu_->menuAction()->setObjectName(QStringLiteral("copyLinkMenuAction"));
+    copyLinkMenu_->menuAction()->setMenuRole(QAction::NoRole);
+    copyLinkMenu_->setToolTipsVisible(true);
+    auto addCopyLink = [this](const QString& text, const QString& object, UrlAction action) {
+        QAction* item = copyLinkMenu_->addAction(text, this, [this, action] {
+            QString error;
+            if (!copyLink(action, &error)) showError(QStringLiteral("Could not copy the link"), error);
+        });
+        item->setObjectName(object);
+        item->setMenuRole(QAction::NoRole);
+        item->setToolTip(QStringLiteral("Puts a wakedeck:// link for this computer on the clipboard, for a Shortcut, a "
+                                        "Stream Deck button or a bookmark."));
+        return item;
+    };
+    addCopyLink(QStringLiteral("Wake && Connect"), QStringLiteral("copyLinkConnectAction"), UrlAction::Connect);
+    addCopyLink(QStringLiteral("Check"), QStringLiteral("copyLinkCheckAction"), UrlAction::Check);
+    copyLinkWakeAction_ = addCopyLink(QStringLiteral("Wake Only"), QStringLiteral("copyLinkWakeAction"), UrlAction::Wake);
+    copyLinkOpenAction_ = addCopyLink(QStringLiteral("Open Client"), QStringLiteral("copyLinkOpenAction"), UrlAction::Open);
     file->addSeparator();
     QAction* importProfile = file->addAction(QStringLiteral("&Import Profile…"), this, &MainWindow::importProfile);
     importProfile->setMenuRole(QAction::NoRole);
@@ -1003,6 +1023,13 @@ void MainWindow::setRunning(bool running) {
         connectOnLaunchAction_->setEnabled(profile != nullptr);
         connectOnLaunchAction_->setChecked(profile != nullptr && isLaunchMarked(profile->name));
     }
+    if (copyLinkMenu_) {
+        // The same two cases in which opening such a link is refused.
+        copyLinkMenu_->setEnabled(profile != nullptr);
+        copyLinkMenu_->menuAction()->setEnabled(profile != nullptr);
+        copyLinkWakeAction_->setEnabled(profile != nullptr && profile->wake.has_value());
+        copyLinkOpenAction_->setEnabled(profile != nullptr && profile->client.preset != ClientConfig::Preset::None);
+    }
     updateDockMenu();
 }
 
@@ -1554,6 +1581,27 @@ QString MainWindow::progressText() const {
 
 int MainWindow::progressPermille() const {
     return progressBar_->value();
+}
+
+bool MainWindow::copyLink(UrlAction action, QString* error) {
+    cancelLaunchCountdown();
+    const Profile* profile = currentProfile();
+    QString why;
+    if (!profile) {
+        why = QStringLiteral("Select a computer first.");
+    } else if (action == UrlAction::Wake && !profile->wake) {
+        why = QStringLiteral("Computer \"%1\" has waking switched off.").arg(profile->name);
+    } else if (action == UrlAction::Open && profile->client.preset == ClientConfig::Preset::None) {
+        why = QStringLiteral("Computer \"%1\" has no client configured.").arg(profile->name);
+    }
+    if (!why.isEmpty()) {
+        if (error) *error = why;
+        return false;
+    }
+    const QString link = formatWakeDeckUrl(action, profile->name).toString(QUrl::FullyEncoded);
+    QApplication::clipboard()->setText(link);
+    note(QStringLiteral("Copied link: %1").arg(link));
+    return true;
 }
 
 // ---- Connect on Launch ----------------------------------------------------------

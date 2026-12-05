@@ -76,4 +76,35 @@ std::optional<UrlCommand> parseWakeDeckUrl(const QUrl& url, QString* error) {
     return UrlCommand{action, profile};
 }
 
+namespace {
+
+QString actionName(UrlAction action) {
+    switch (action) {
+    case UrlAction::Connect: return QStringLiteral("connect");
+    case UrlAction::Check: return QStringLiteral("check");
+    case UrlAction::Wake: return QStringLiteral("wake");
+    case UrlAction::Open: break;
+    }
+    return QStringLiteral("open");
+}
+
+}  // namespace
+
+QUrl formatWakeDeckUrl(UrlAction action, const QString& profileName) {
+    const QString name = profileName.trimmed();
+    const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(name));  // everything but A-Z a-z 0-9 - . _ ~
+    QUrl url;
+    url.setScheme(QStringLiteral("wakedeck"));
+    url.setHost(actionName(action));
+    // The parser splits the path at '/' and decodes it twice (QUrl::path(),
+    // then fromPercentEncoding), so a name with '/' or '%' goes into the query,
+    // which it decodes once.
+    if (!name.contains(QLatin1Char('/')) && !name.contains(QLatin1Char('%'))) {
+        url.setPath(QLatin1Char('/') + encoded, QUrl::StrictMode);
+    } else {
+        url.setQuery(QStringLiteral("profile=") + encoded, QUrl::StrictMode);
+    }
+    return url;
+}
+
 }  // namespace wakedeck::app

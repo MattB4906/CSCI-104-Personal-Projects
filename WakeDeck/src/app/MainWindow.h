@@ -32,6 +32,7 @@ class QFormLayout;
 class QKeyEvent;
 class QLabel;
 class QListWidget;
+class QMenu;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
@@ -88,6 +89,10 @@ public:
 
     // Opens a wakedeck:// link (connect, check, wake, open).
     bool openUrl(const QUrl& url, QString* error = nullptr);
+    // File ▸ Copy Link: puts the selected computer's link for `action` on the
+    // clipboard and says so in the timeline. False (and why) with no computer
+    // selected, or for Wake Only / Open Client when it has no wake / no client.
+    bool copyLink(UrlAction action, QString* error = nullptr);
 
     // "Notify When Ready" (Run menu): on by default, remembered with QSettings
     // under kNotifyWhenReadyKey. When a Wake & Connect run ends (ready, timed
@@ -315,6 +320,9 @@ private:
 
     // Connect on Launch.
     QAction* connectOnLaunchAction_ = nullptr;
+    QMenu* copyLinkMenu_ = nullptr;
+    QAction* copyLinkWakeAction_ = nullptr;
+    QAction* copyLinkOpenAction_ = nullptr;
     QAction* cancelRunAction_ = nullptr;
     QLabel* onLaunchLabel_ = nullptr;
     QFormLayout* summaryLayout_ = nullptr;

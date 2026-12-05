@@ -25,4 +25,10 @@ struct UrlCommand {
 // Rejects other schemes, unknown actions, missing/empty profile names, or extra path segments.
 std::optional<UrlCommand> parseWakeDeckUrl(const QUrl& url, QString* error = nullptr);
 
+// Builds the link for one action on one computer, the inverse of the parser:
+// parseWakeDeckUrl(formatWakeDeckUrl(a, n)) gives {a, n.trimmed()} for every
+// non-empty trimmed name. The path form, wakedeck://connect/Living%20Room%20PC,
+// when the parser can carry the name that way; otherwise wakedeck://connect?profile=….
+QUrl formatWakeDeckUrl(UrlAction action, const QString& profileName);
+
 }  // namespace wakedeck::app

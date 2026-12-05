@@ -7,9 +7,11 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -2847,6 +2849,142 @@ private slots:
         QVERIFY(window.setConnectOnLaunch(QString()));
         QCOMPARE(list->item(0)->text(), QStringLiteral("A — ready"));
         QVERIFY(window.onLaunchDetailsText().isEmpty());
+    }
+
+    // ---- 1.4 F2: Copy Link ----
+
+    void copiedLinksOpenTheSameComputer() {
+        using app::UrlAction;
+        QCOMPARE(app::formatWakeDeckUrl(UrlAction::Connect, QStringLiteral("Living Room PC")).toString(QUrl::FullyEncoded),
+                 QStringLiteral("wakedeck://connect/Living%20Room%20PC"));
+        QCOMPARE(app::formatWakeDeckUrl(UrlAction::Check, QStringLiteral("Office")).toString(QUrl::FullyEncoded),
+                 QStringLiteral("wakedeck://check/Office"));
+        QCOMPARE(app::formatWakeDeckUrl(UrlAction::Wake, QStringLiteral("Office")).toString(QUrl::FullyEncoded),
+                 QStringLiteral("wakedeck://wake/Office"));
+        QCOMPARE(app::formatWakeDeckUrl(UrlAction::Open, QStringLiteral("Office")).toString(QUrl::FullyEncoded),
+                 QStringLiteral("wakedeck://open/Office"));
+        // A name the path form cannot carry through the parser uses ?profile=.
+        QVERIFY(app::formatWakeDeckUrl(UrlAction::Connect, QStringLiteral("Lab/2")).toString(QUrl::FullyEncoded)
+                    .startsWith(QStringLiteral("wakedeck://connect?profile=")));
+
+        const QStringList names = {
+            QStringLiteral("Living Room PC"), QStringLiteral("Lab/2"), QStringLiteral("/leading and trailing/"),
+            QStringLiteral("What?"), QStringLiteral("PC #2"), QStringLiteral("100% PC"), QStringLiteral("%41%2F"),
+            QStringLiteral("R&D"), QStringLiteral("a=b&profile=c"), QStringLiteral("C++ box"), QStringLiteral("1+1"),
+            QStringLiteral("Café Éclair"), QStringLiteral("Wohnzimmer-Rechner ä ö ü ß"), QStringLiteral("  Spaced  "),
+            QStringLiteral("back\\slash"), QStringLiteral("semi;colon:colon"), QStringLiteral("quote\"s and 'apostrophes'"),
+            QStringLiteral("tab\tinside"), QStringLiteral("日本語のPC")};
+        const UrlAction actions[] = {UrlAction::Connect, UrlAction::Check, UrlAction::Wake, UrlAction::Open};
+        for (const QString& name : names) {
+            for (UrlAction action : actions) {
+                const QUrl url = app::formatWakeDeckUrl(action, name);
+                const QString text = url.toString(QUrl::FullyEncoded);
+                QVERIFY2(!text.contains(QLatin1Char(' ')), qPrintable(text));
+                for (const QUrl& candidate : {url, QUrl(text)}) {  // as built, and as pasted from the clipboard
+                    QString error;
+                    const auto parsed = app::parseWakeDeckUrl(candidate, &error);
+                    QVERIFY2(parsed.has_value(), qPrintable(name + QStringLiteral(": ") + text + QStringLiteral(": ") + error));
+                    QCOMPARE(parsed->action, action);
+                    QVERIFY2(parsed->profileName == name.trimmed(), qPrintable(name + QStringLiteral(" -> ") + parsed->profileName));
+                }
+            }
+        }
+    }
+
+    void copyLinkPutsTheLinkOnTheClipboard() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        const QString awkward = QStringLiteral("R&D / Lab 100% #2");
+        QVERIFY(store.save({sampleProfile(QStringLiteral("Living Room PC"), true, true), sampleProfile(awkward, true, true)}, nullptr));
+        auto script = std::make_shared<Script>();
+        MainWindow window(store, fakeFactories(script));
+        QApplication::clipboard()->clear();
+        window.selectProfile(QStringLiteral("Living Room PC"));
+        const struct {
+            const char* object;
+            const char* text;
+            const char* link;
+        } items[] = {{"copyLinkConnectAction", "Wake && Connect", "wakedeck://connect/Living%20Room%20PC"},
+                     {"copyLinkCheckAction", "Check", "wakedeck://check/Living%20Room%20PC"},
+                     {"copyLinkWakeAction", "Wake Only", "wakedeck://wake/Living%20Room%20PC"},
+                     {"copyLinkOpenAction", "Open Client", "wakedeck://open/Living%20Room%20PC"}};
+        for (const auto& item : items) {
+            QAction* action = window.findChild<QAction*>(QLatin1String(item.object));
+            QVERIFY2(action != nullptr, item.object);
+            QCOMPARE(action->text(), QString::fromUtf8(item.text));
+            QVERIFY(action->isEnabled());
+            action->trigger();
+            QCOMPARE(QApplication::clipboard()->text(), QString::fromLatin1(item.link));
+            QVERIFY2(window.timelineTexts().constLast().endsWith(QStringLiteral("  Copied link: %1").arg(QLatin1String(item.link))),
+                     qPrintable(window.timelineTexts().join(QLatin1Char('\n'))));
+        }
+        QCOMPARE(window.timelineTexts().filter(QStringLiteral("Copied link:")).size(), 4);  // one line per copy
+
+        // The awkward name: the copied link opens that very computer.
+        window.selectProfile(awkward);
+        QString error;
+        QVERIFY2(window.copyLink(app::UrlAction::Check, &error), qPrintable(error));
+        const QString copied = QApplication::clipboard()->text();
+        window.selectProfile(QStringLiteral("Living Room PC"));
+        std::optional<bool> ready;
+        QObject::connect(&window, &MainWindow::checkFinished, [&ready](bool r) { ready = r; });
+        QVERIFY2(window.openUrl(QUrl(copied), &error), qPrintable(copied + QStringLiteral(": ") + error));
+        QCOMPARE(window.currentProfile()->name, awkward);
+        QVERIFY(QTest::qWaitFor([&ready] { return ready.has_value(); }, 3000));
+    }
+
+    void copyLinkMenuFollowsTheComputer() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const QStringList objects = {QStringLiteral("copyLinkConnectAction"), QStringLiteral("copyLinkCheckAction"),
+                                     QStringLiteral("copyLinkWakeAction"), QStringLiteral("copyLinkOpenAction")};
+        {
+            MainWindow empty(ProfileStore(dir.filePath(QStringLiteral("empty.json"))), fakeFactories(std::make_shared<Script>()));
+            auto* menu = empty.findChild<QMenu*>(QStringLiteral("copyLinkMenu"));
+            QVERIFY(menu != nullptr);
+            QCOMPARE(menu->title(), QStringLiteral("Copy &Link"));
+            QVERIFY(!menu->isEnabled());  // no computer selected
+            QVERIFY(!menu->menuAction()->isEnabled());
+            QCOMPARE(menu->menuAction()->menuRole(), QAction::NoRole);
+            for (const QString& object : objects) {
+                QAction* action = empty.findChild<QAction*>(object);
+                QVERIFY2(action != nullptr, qPrintable(object));
+                QCOMPARE(action->menuRole(), QAction::NoRole);
+            }
+            QString error;
+            QVERIFY(!empty.copyLink(app::UrlAction::Connect, &error));
+            QVERIFY(!error.isEmpty());
+        }
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QVERIFY(store.save({sampleProfile(QStringLiteral("Full"), true, true), sampleProfile(QStringLiteral("No Wake"), false, true),
+                            sampleProfile(QStringLiteral("No Client"), true, false)},
+                           nullptr));
+        MainWindow window(store, fakeFactories(std::make_shared<Script>()));
+        auto* menu = window.findChild<QMenu*>(QStringLiteral("copyLinkMenu"));
+        QVERIFY(menu != nullptr);
+        auto* wake = window.findChild<QAction*>(QStringLiteral("copyLinkWakeAction"));
+        auto* open = window.findChild<QAction*>(QStringLiteral("copyLinkOpenAction"));
+        window.selectProfile(QStringLiteral("Full"));
+        QVERIFY(menu->isEnabled());
+        QVERIFY(wake->isEnabled());
+        QVERIFY(open->isEnabled());
+        window.selectProfile(QStringLiteral("No Wake"));
+        QVERIFY(!wake->isEnabled());
+        QVERIFY(open->isEnabled());
+        QApplication::clipboard()->setText(QStringLiteral("unchanged"));
+        QString error;
+        QVERIFY(!window.copyLink(app::UrlAction::Wake, &error));
+        QVERIFY2(error.contains(QStringLiteral("switched off")), qPrintable(error));
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("unchanged"));
+        QVERIFY(window.copyLink(app::UrlAction::Open, &error));
+        window.selectProfile(QStringLiteral("No Client"));
+        QVERIFY(wake->isEnabled());
+        QVERIFY(!open->isEnabled());
+        QVERIFY(!window.copyLink(app::UrlAction::Open, &error));
+        QVERIFY2(error.contains(QStringLiteral("no client")), qPrintable(error));
+        QVERIFY(window.copyLink(app::UrlAction::Connect, &error));
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("wakedeck://connect/No%20Client"));
     }
 };
 
