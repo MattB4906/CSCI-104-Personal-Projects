@@ -169,4 +169,36 @@ MoonlightReadResult readMoonlightFile(const QString& path) {
     return readMoonlightSettings(settings, path);
 }
 
+namespace {
+
+// Equal ignoring case and surrounding spaces; an empty value never matches.
+bool sameValue(const QString& a, const QString& b) {
+    const QString left = a.trimmed();
+    return !left.isEmpty() && left.compare(b.trimmed(), Qt::CaseInsensitive) == 0;
+}
+
+}  // namespace
+
+std::vector<MoonlightAppChoice> moonlightAppChoices(const std::vector<MoonlightHost>& hosts, const QString& checkHost,
+                                                    const QString& computerName, bool* matched) {
+    const auto isThisComputer = [&checkHost, &computerName](const MoonlightHost& host) {
+        return sameValue(checkHost, host.manualAddress) || sameValue(checkHost, host.localAddress) ||
+               sameValue(checkHost, host.remoteAddress) || sameValue(computerName, host.name);
+    };
+    const bool any = std::any_of(hosts.begin(), hosts.end(), isThisComputer);
+    if (matched) *matched = any;
+    std::vector<MoonlightAppChoice> choices;
+    for (const MoonlightHost& host : hosts) {
+        if (any && !isThisComputer(host)) continue;
+        QStringList seen;
+        for (const QString& app : host.apps) {
+            const QString name = app.trimmed();
+            if (name.isEmpty() || seen.contains(name, Qt::CaseInsensitive)) continue;
+            seen << name;
+            choices.push_back(MoonlightAppChoice{name, host.name});
+        }
+    }
+    return choices;
+}
+
 }  // namespace wakedeck

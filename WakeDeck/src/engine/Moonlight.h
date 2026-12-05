@@ -46,4 +46,18 @@ MoonlightReadResult readMoonlightSettings(QSettings& settings, const QString& so
 // Opens the given file (NativeFormat for .plist, IniFormat for .ini/.conf) and reads its hosts.
 MoonlightReadResult readMoonlightFile(const QString& path = defaultMoonlightPrefsPath());
 
+// One app Moonlight has saved, and the name of the PC it belongs to.
+struct MoonlightAppChoice {
+    QString app;
+    QString host;
+};
+
+// The apps the editor's "Choose from Moonlight…" offers. Hosts whose manual,
+// local or remote address equals checkHost, or whose name equals computerName
+// (both case-insensitive, trimmed): only their apps, *matched = true. No such
+// host: every host's apps, *matched = false. Order as saved; no duplicate app
+// within a host.
+std::vector<MoonlightAppChoice> moonlightAppChoices(const std::vector<MoonlightHost>& hosts, const QString& checkHost,
+                                                    const QString& computerName, bool* matched = nullptr);
+
 }  // namespace wakedeck

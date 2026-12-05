@@ -602,6 +602,7 @@ void MainWindow::addNew() {
     if (!storeWritable(nullptr)) return;
     Profile blank;
     ProfileEditorDialog dialog(blank, true, this);
+    dialog.setMoonlightReader(moonlightReader_);
     if (dialog.exec() == QDialog::Accepted) addProfile(dialog.result());
 }
 
@@ -611,6 +612,7 @@ void MainWindow::editCurrent() {
     if (!profile || isRunning()) return;
     const QString oldName = profile->name;
     ProfileEditorDialog dialog(*profile, false, this);
+    dialog.setMoonlightReader(moonlightReader_);
     if (dialog.exec() != QDialog::Accepted) return;
     Profile edited = dialog.result();
     if (!sameProfileName(edited.name, oldName)) {
@@ -631,6 +633,7 @@ void MainWindow::duplicateCurrent() {
     Profile clone = *current;
     clone.name = suggestedDuplicateName(profiles_, current->name);
     ProfileEditorDialog dialog(clone, false, this);
+    dialog.setMoonlightReader(moonlightReader_);
     if (dialog.exec() == QDialog::Accepted) {
         Profile edited = dialog.result();
         if (findProfile(profiles_, edited.name)) {

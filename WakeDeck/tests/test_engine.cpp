@@ -1727,6 +1727,61 @@ private slots:
         QVERIFY(noAddrResult.hosts.empty());
     }
 
+    void moonlightAppChoicesMatchTheComputer() {
+        MoonlightHost living;
+        living.name = QStringLiteral("LIVING-ROOM-PC");
+        living.localAddress = QStringLiteral("192.168.1.10");
+        living.remoteAddress = QStringLiteral("living-room-pc.example.net");
+        living.apps = {QStringLiteral("Desktop"), QStringLiteral("Steam Big Picture"), QStringLiteral("desktop")};
+        MoonlightHost office;
+        office.name = QStringLiteral("OFFICE-PC");
+        office.manualAddress = QStringLiteral("office-pc.example-tailnet.ts.net");
+        office.apps = {QStringLiteral("Desktop"), QStringLiteral("Remote Work")};
+        MoonlightHost bare;
+        bare.name = QStringLiteral("NAS");
+        bare.localAddress = QStringLiteral("192.168.1.20");
+        const std::vector<MoonlightHost> hosts = {living, office, bare};
+
+        auto describe = [](const std::vector<MoonlightAppChoice>& choices) {
+            QStringList out;
+            for (const auto& c : choices) out << c.app + QLatin1Char('@') + c.host;
+            return out.join(QLatin1Char('|'));
+        };
+        const QString livingApps = QStringLiteral("Desktop@LIVING-ROOM-PC|Steam Big Picture@LIVING-ROOM-PC");
+        bool matched = false;
+        // Each of the three address fields, trimmed and without case.
+        QCOMPARE(describe(moonlightAppChoices(hosts, QStringLiteral(" 192.168.1.10 "), QStringLiteral("Other"), &matched)), livingApps);
+        QVERIFY(matched);
+        QCOMPARE(describe(moonlightAppChoices(hosts, QStringLiteral("LIVING-ROOM-PC.example.net"), QString(), &matched)), livingApps);
+        QVERIFY(matched);
+        QCOMPARE(describe(moonlightAppChoices(hosts, QStringLiteral("Office-PC.example-tailnet.ts.net"), QString(), &matched)),
+                 QStringLiteral("Desktop@OFFICE-PC|Remote Work@OFFICE-PC"));
+        QVERIFY(matched);
+        // The computer's name.
+        QCOMPARE(describe(moonlightAppChoices(hosts, QStringLiteral("192.0.2.99"), QStringLiteral(" living-room-pc "), &matched)), livingApps);
+        QVERIFY(matched);
+        // Several hosts match: each one's apps, in the saved order.
+        QCOMPARE(describe(moonlightAppChoices(hosts, QStringLiteral("192.168.1.10"), QStringLiteral("office-pc"), &matched)),
+                 livingApps + QStringLiteral("|Desktop@OFFICE-PC|Remote Work@OFFICE-PC"));
+        QVERIFY(matched);
+        // A matching host without apps: nothing, still matched.
+        QVERIFY(moonlightAppChoices(hosts, QStringLiteral("192.168.1.20"), QString(), &matched).empty());
+        QVERIFY(matched);
+        // No match: every host's apps.
+        QCOMPARE(describe(moonlightAppChoices(hosts, QStringLiteral("192.0.2.99"), QStringLiteral("Other"), &matched)),
+                 livingApps + QStringLiteral("|Desktop@OFFICE-PC|Remote Work@OFFICE-PC"));
+        QVERIFY(!matched);
+        // Empty values never match a host with an empty field.
+        QCOMPARE(describe(moonlightAppChoices(hosts, QString(), QString(), &matched)),
+                 livingApps + QStringLiteral("|Desktop@OFFICE-PC|Remote Work@OFFICE-PC"));
+        QVERIFY(!matched);
+        // No hosts at all.
+        matched = true;
+        QVERIFY(moonlightAppChoices({}, QStringLiteral("192.168.1.10"), QStringLiteral("PC"), &matched).empty());
+        QVERIFY(!matched);
+        QVERIFY(moonlightAppChoices({}, QString(), QString()).empty());  // matched is optional
+    }
+
     void batchCheckerRunsMultipleProfiles() {
         Profile p1;
         p1.name = QStringLiteral("PC1");

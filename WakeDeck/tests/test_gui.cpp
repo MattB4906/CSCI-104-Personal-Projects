@@ -9,6 +9,8 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDialogButtonBox>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
@@ -308,6 +310,50 @@ private:
 auto clearLaunchMarkAfterwards() {
     QSettings().remove(QLatin1String(MainWindow::kConnectOnLaunchKey));
     return qScopeGuard([] { QSettings().remove(QLatin1String(MainWindow::kConnectOnLaunchKey)); });
+}
+
+// ---- Stream app picker (1.4) ----
+
+// What a fake Moonlight has saved: two PCs, with or without their apps.
+MoonlightReadResult fakeMoonlight(bool withApps) {
+    MoonlightHost living;
+    living.name = QStringLiteral("LIVING-ROOM-PC");
+    living.localAddress = QStringLiteral("192.168.1.10");
+    MoonlightHost office;
+    office.name = QStringLiteral("OFFICE-PC");
+    office.localAddress = QStringLiteral("192.168.1.11");
+    if (withApps) {
+        living.apps = {QStringLiteral("Desktop"), QStringLiteral("Steam Big Picture")};
+        office.apps = {QStringLiteral("Desktop"), QStringLiteral("Remote Work")};
+    }
+    MoonlightReadResult result;
+    result.ok = true;
+    result.hosts = {living, office};
+    return result;
+}
+
+// Clicks "Choose from Moonlight…" and, in the list that opens, picks `row`
+// (or cancels for a negative row). Returns the texts the list showed; empty
+// when no list opened.
+QStringList pickMoonlightApp(QPushButton* button, int row) {
+    QStringList shown;
+    QTimer timer;
+    timer.setInterval(10);
+    QObject::connect(&timer, &QTimer::timeout, [&shown, row] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QLatin1String("moonlightAppPicker")) return;
+        auto* list = dialog->findChild<QListWidget*>(QStringLiteral("moonlightAppList"));
+        for (int i = 0; list && i < list->count(); ++i) shown << list->item(i)->text();
+        if (row >= 0 && list) {
+            list->setCurrentRow(row);
+            dialog->accept();
+        } else {
+            dialog->reject();
+        }
+    });
+    timer.start();
+    button->click();  // returns when the list has closed
+    return shown;
 }
 
 // Counts the Wake & Connect runs a window finishes.
@@ -2985,6 +3031,138 @@ private slots:
         QVERIFY2(error.contains(QStringLiteral("no client")), qPrintable(error));
         QVERIFY(window.copyLink(app::UrlAction::Connect, &error));
         QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("wakedeck://connect/No%20Client"));
+    }
+
+    // ---- 1.4 F3: stream app picker ----
+
+    void moonlightAppPickerInEditor() {
+        Profile profile = sampleProfile(QStringLiteral("Living Room PC"), false, false);
+        profile.check.host = QStringLiteral("192.168.1.10");
+        profile.client.preset = ClientConfig::Preset::Moonlight;
+        profile.client.launchMode = QStringLiteral("stream");
+        profile.client.appName = QStringLiteral("Desktop");
+        ProfileEditorDialog dialog(profile, false);
+        int reads = 0;
+        dialog.setMoonlightReader([&reads] {
+            ++reads;
+            return fakeMoonlight(true);
+        });
+        auto* button = dialog.findChild<QPushButton*>(QStringLiteral("chooseMoonlightAppButton"));
+        QVERIFY(button != nullptr);
+        QCOMPARE(button->text(), QStringLiteral("Choose from Moonlight…"));
+        auto* appEdit = dialog.findChild<QLineEdit*>(QStringLiteral("appEdit"));
+        auto* clientCombo = dialog.findChild<QComboBox*>(QStringLiteral("clientCombo"));
+        auto* launchCombo = dialog.findChild<QComboBox*>(QStringLiteral("launchCombo"));
+        auto* label = dialog.findChild<QLabel*>(QStringLiteral("clientTestLabel"));
+        QVERIFY(appEdit && clientCombo && launchCombo && label);
+
+        // Enabled exactly when the app field is: Moonlight with "Start streaming an app".
+        QVERIFY(button->isEnabled());
+        QVERIFY(appEdit->isEnabled());
+        launchCombo->setCurrentIndex(0);  // Open Moonlight
+        QVERIFY(!appEdit->isEnabled());
+        QVERIFY(!button->isEnabled());
+        launchCombo->setCurrentIndex(1);
+        clientCombo->setCurrentIndex(0);  // nothing
+        QVERIFY(!button->isEnabled());
+        clientCombo->setCurrentIndex(2);  // another application
+        QVERIFY(!button->isEnabled());
+        clientCombo->setCurrentIndex(1);
+        QVERIFY(button->isEnabled());
+        QCOMPARE(reads, 0);  // nothing is read until the button is used
+
+        // Moonlight knows this PC by its address: only its apps, without the PC's name.
+        QCOMPARE(pickMoonlightApp(button, 1), (QStringList{QStringLiteral("Desktop"), QStringLiteral("Steam Big Picture")}));
+        QCOMPARE(reads, 1);
+        QCOMPARE(appEdit->text(), QStringLiteral("Steam Big Picture"));
+        QString error;
+        const auto collected = dialog.collect(&error);
+        QVERIFY2(collected.has_value(), qPrintable(error));
+        QCOMPARE(collected->client.appName, QStringLiteral("Steam Big Picture"));
+
+        // Cancelling the list leaves the field as it was.
+        QCOMPARE(pickMoonlightApp(button, -1).size(), 2);
+        QCOMPARE(appEdit->text(), QStringLiteral("Steam Big Picture"));
+
+        // No PC matches: every app, with its PC's name beside it.
+        dialog.findChild<QLineEdit*>(QStringLiteral("hostEdit"))->setText(QStringLiteral("192.0.2.99"));
+        dialog.findChild<QLineEdit*>(QStringLiteral("nameEdit"))->setText(QStringLiteral("Other"));
+        QCOMPARE(pickMoonlightApp(button, 3),
+                 (QStringList{QStringLiteral("Desktop — LIVING-ROOM-PC"), QStringLiteral("Steam Big Picture — LIVING-ROOM-PC"),
+                              QStringLiteral("Desktop — OFFICE-PC"), QStringLiteral("Remote Work — OFFICE-PC")}));
+        QCOMPARE(appEdit->text(), QStringLiteral("Remote Work"));
+        dialog.applyMoonlightApp(QStringLiteral("Desktop"));
+        QCOMPARE(appEdit->text(), QStringLiteral("Desktop"));
+
+        // Read fine, but Moonlight has no saved apps: one sentence, the field stays as typed.
+        dialog.setMoonlightReader([] { return fakeMoonlight(false); });
+        QVERIFY(pickMoonlightApp(button, 0).isEmpty());
+        QCOMPARE(label->text(), QStringLiteral("Moonlight has no saved apps yet. Open Moonlight and connect to the computer once, "
+                                               "or type the app's name."));
+        QCOMPARE(appEdit->text(), QStringLiteral("Desktop"));
+
+        // The reader failed: its own words.
+        dialog.setMoonlightReader([] {
+            MoonlightReadResult failed;
+            failed.error = QStringLiteral("Moonlight preferences file \"/nonexistent/wakedeck-test-moonlight.plist\" does not exist");
+            return failed;
+        });
+        QVERIFY(pickMoonlightApp(button, 0).isEmpty());
+        QCOMPARE(label->text(), QStringLiteral("Moonlight preferences file \"/nonexistent/wakedeck-test-moonlight.plist\" does not exist"));
+        QCOMPARE(appEdit->text(), QStringLiteral("Desktop"));
+        QVERIFY(button->isEnabled());
+    }
+
+    void moonlightAppPickerFromTheWindowIsSaved() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        Profile profile = sampleProfile(QStringLiteral("Living Room PC"), false, false);
+        profile.check.host = QStringLiteral("192.168.1.10");
+        profile.client.preset = ClientConfig::Preset::Moonlight;
+        profile.client.launchMode = QStringLiteral("stream");
+        profile.client.appName = QStringLiteral("Desktop");
+        QVERIFY(store.save({profile}, nullptr));
+        MainWindow window(store, fakeFactories(std::make_shared<Script>()));
+        int reads = 0;
+        window.setMoonlightReader([&reads] {
+            ++reads;
+            return fakeMoonlight(true);
+        });
+        bool clicked = false;
+        bool accepted = false;
+        QTimer driver;
+        driver.setInterval(10);
+        QObject::connect(&driver, &QTimer::timeout, [&] {
+            auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!modal) return;
+            if (modal->objectName() == QLatin1String("moonlightAppPicker")) {
+                modal->findChild<QListWidget*>(QStringLiteral("moonlightAppList"))->setCurrentRow(1);
+                modal->accept();
+            } else if (auto* editor = qobject_cast<ProfileEditorDialog*>(modal)) {
+                auto* choose = editor->findChild<QPushButton*>(QStringLiteral("chooseMoonlightAppButton"));
+                if (!choose) {
+                    editor->reject();  // no picker: the assertions below fail instead of hanging
+                } else if (!clicked) {
+                    clicked = true;
+                    QTimer::singleShot(0, choose, &QPushButton::click);
+                } else if (!accepted && editor->findChild<QLineEdit*>(QStringLiteral("appEdit"))->text() == QLatin1String("Steam Big Picture")) {
+                    accepted = true;
+                    QPushButton* ok = editor->findChild<QDialogButtonBox*>(QStringLiteral("buttons"))->button(QDialogButtonBox::Ok);
+                    QTimer::singleShot(0, ok, &QPushButton::click);
+                }
+            }
+        });
+        driver.start();
+        QAction* edit = actionWithText(window, QStringLiteral("&Edit Computer…"));
+        QVERIFY(edit != nullptr);
+        edit->trigger();  // returns when the editor has closed
+        driver.stop();
+        QVERIFY(clicked);
+        QVERIFY(accepted);
+        QCOMPARE(reads, 1);  // the window's reader, handed to the editor
+        QCOMPARE(window.profiles().front().client.appName, QStringLiteral("Steam Big Picture"));
+        QCOMPARE(store.load().profiles.front().client.appName, QStringLiteral("Steam Big Picture"));
     }
 };
 

@@ -14,6 +14,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <chrono>
 
 #include "core/MacAddress.h"
@@ -179,11 +180,17 @@ void ProfileEditorDialog::buildUi() {
     clientLayout->addRow(QStringLiteral("Client:"), clientCombo_);
     clientLayout->addRow(QStringLiteral("Application:"), pathRow);
     clientLayout->addRow(QStringLiteral("When ready:"), launchCombo_);
-    clientLayout->addRow(QStringLiteral("App to stream:"), appEdit_);
+    chooseMoonlightAppButton_ = new QPushButton(QStringLiteral("Choose from Moonlight…"), clientBox);
+    chooseMoonlightAppButton_->setObjectName(QStringLiteral("chooseMoonlightAppButton"));
+    auto* appRow = new QHBoxLayout;
+    appRow->addWidget(appEdit_, 1);
+    appRow->addWidget(chooseMoonlightAppButton_);
+    clientLayout->addRow(QStringLiteral("App to stream:"), appRow);
     clientLayout->addRow(QStringLiteral("Arguments:"), argsEdit_);
     auto* clientTestRow = new QHBoxLayout;
     clientTestButton_ = new QPushButton(QStringLiteral("Find client"), clientBox);
     clientTestLabel_ = new QLabel(clientBox);
+    clientTestLabel_->setObjectName(QStringLiteral("clientTestLabel"));
     clientTestLabel_->setWordWrap(true);
     clientTestRow->addWidget(clientTestButton_);
     clientTestRow->addWidget(clientTestLabel_, 1);
@@ -193,6 +200,7 @@ void ProfileEditorDialog::buildUi() {
     connect(launchCombo_, &QComboBox::currentIndexChanged, this, [this](int) { updateEnabledFields(); });
     connect(browseButton_, &QPushButton::clicked, this, &ProfileEditorDialog::browseClient);
     connect(clientTestButton_, &QPushButton::clicked, this, &ProfileEditorDialog::findClient);
+    connect(chooseMoonlightAppButton_, &QPushButton::clicked, this, &ProfileEditorDialog::chooseMoonlightApp);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     buttons->setObjectName(QStringLiteral("buttons"));
@@ -259,6 +267,7 @@ void ProfileEditorDialog::updateEnabledFields() {
                                                   : QStringLiteral("full path to the application or executable"));
     launchCombo_->setEnabled(moonlight);
     appEdit_->setEnabled(moonlight && launchCombo_->currentData().toString() == QLatin1String("stream"));
+    chooseMoonlightAppButton_->setEnabled(appEdit_->isEnabled());
     argsEdit_->setEnabled(custom);
     clientTestButton_->setEnabled(moonlight || custom);
 }
@@ -375,6 +384,54 @@ void ProfileEditorDialog::applyTailscalePeer(const TailscalePeer& peer) {
     hostEdit_->setText(preferredTailscaleHost(peer));
     if (nameEdit_->text().trimmed().isEmpty()) {
         nameEdit_->setText(peer.displayName());
+    }
+}
+
+void ProfileEditorDialog::applyMoonlightApp(const QString& app) {
+    appEdit_->setText(app.trimmed());
+}
+
+void ProfileEditorDialog::chooseMoonlightApp() {
+    // Only reads Moonlight's own settings file; nothing is written or sent.
+    const MoonlightReadResult read = moonlightReader_ ? moonlightReader_() : readMoonlightFile();
+    if (!read.ok) {
+        clientTestLabel_->setText(read.error.isEmpty() ? QStringLiteral("Moonlight's settings could not be read.") : read.error);
+        return;
+    }
+    bool matched = false;
+    const std::vector<MoonlightAppChoice> choices = moonlightAppChoices(read.hosts, hostEdit_->text(), nameEdit_->text(), &matched);
+    if (choices.empty()) {
+        clientTestLabel_->setText(QStringLiteral("Moonlight has no saved apps yet. Open Moonlight and connect to the computer "
+                                                 "once, or type the app's name."));
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setObjectName(QStringLiteral("moonlightAppPicker"));
+    dlg.setWindowTitle(QStringLiteral("Choose from Moonlight"));
+    auto* layout = new QVBoxLayout(&dlg);
+    layout->addWidget(new QLabel(matched ? QStringLiteral("Apps Moonlight has saved for this computer:")
+                                         : QStringLiteral("Moonlight knows no computer at this address or with this name; "
+                                                          "these are all the apps it has saved:"),
+                                 &dlg));
+    auto* list = new QListWidget(&dlg);
+    list->setObjectName(QStringLiteral("moonlightAppList"));
+    int current = -1;  // the app already in the field, if Moonlight lists it
+    for (const MoonlightAppChoice& choice : choices) {
+        auto* item = new QListWidgetItem(matched ? choice.app : QStringLiteral("%1 — %2").arg(choice.app, choice.host), list);
+        item->setData(Qt::UserRole, choice.app);
+        if (current < 0 && choice.app.compare(appEdit_->text().trimmed(), Qt::CaseInsensitive) == 0) current = list->count() - 1;
+    }
+    current = std::max(current, 0);
+    list->setCurrentRow(current);
+    connect(list, &QListWidget::itemDoubleClicked, &dlg, &QDialog::accept);
+    layout->addWidget(list);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dlg.exec() == QDialog::Accepted && list->currentItem()) {
+        applyMoonlightApp(list->currentItem()->data(Qt::UserRole).toString());
     }
 }
 

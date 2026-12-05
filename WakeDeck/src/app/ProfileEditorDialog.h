@@ -5,8 +5,10 @@
 
 #include <QDialog>
 #include <QString>
+#include <functional>
 #include <optional>
 
+#include "engine/Moonlight.h"
 #include "engine/Profile.h"
 #include "engine/Tailscale.h"
 
@@ -33,6 +35,13 @@ public:
     }
     void applyTailscalePeer(const TailscalePeer& peer);
 
+    // "Choose from Moonlight…" next to "App to stream": reads what Moonlight has
+    // saved through this reader (default: readMoonlightFile(); the window hands
+    // in its own, so tests use a fake) and fills the field with the app chosen.
+    using MoonlightReaderFn = std::function<MoonlightReadResult()>;
+    void setMoonlightReader(MoonlightReaderFn reader) { moonlightReader_ = std::move(reader); }
+    void applyMoonlightApp(const QString& app);  // fills "App to stream"
+
 private:
     void buildUi();
     void updateEnabledFields();
@@ -40,10 +49,12 @@ private:
     void testWake();
     void testCheck();
     void chooseTailscale();
+    void chooseMoonlightApp();
     void findClient();
     void browseClient();
 
     TailscaleReaderFactory tailscaleReaderFactory_ = makeTailscaleReader;
+    MoonlightReaderFn moonlightReader_ = [] { return readMoonlightFile(); };
 
     QLineEdit* nameEdit_ = nullptr;
     QLineEdit* notesEdit_ = nullptr;
@@ -74,6 +85,7 @@ private:
     QPushButton* browseButton_ = nullptr;
     QComboBox* launchCombo_ = nullptr;
     QLineEdit* appEdit_ = nullptr;
+    QPushButton* chooseMoonlightAppButton_ = nullptr;
     QLineEdit* argsEdit_ = nullptr;
     QPushButton* clientTestButton_ = nullptr;
     QLabel* clientTestLabel_ = nullptr;
