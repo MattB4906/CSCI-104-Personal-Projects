@@ -283,6 +283,7 @@ private:
     QPushButton* openClientButton_ = nullptr;
     QPushButton* cancelButton_ = nullptr;
     QPushButton* keepWaitingButton_ = nullptr;
+    QPushButton* addButton_ = nullptr;
     QPushButton* editButton_ = nullptr;
     QPushButton* deleteButton_ = nullptr;
     QLabel* wakeStatus_ = nullptr;
@@ -301,11 +302,22 @@ private:
     QAction* notifyWhenReadyAction_ = nullptr;
     MoonlightReaderFn moonlightReader_ = [] { return readMoonlightFile(); };
     std::map<QString, QString> profileBadges_;
+    QAction* newAction_ = nullptr;
+    QAction* editAction_ = nullptr;
     QAction* duplicateAction_ = nullptr;
+    QAction* deleteAction_ = nullptr;
     QAction* moveUpAction_ = nullptr;
     QAction* moveDownAction_ = nullptr;
+    QAction* importProfileAction_ = nullptr;
     QAction* importMoonlightAction_ = nullptr;
+    QAction* exportProfileAction_ = nullptr;
+    QAction* loadExampleAction_ = nullptr;
+    QAction* wakeConnectAction_ = nullptr;
+    QAction* checkNowAction_ = nullptr;
     QAction* checkAllAction_ = nullptr;
+    QAction* wakeOnlyAction_ = nullptr;
+    QAction* openClientAction_ = nullptr;
+    QAction* howWakingWorksAction_ = nullptr;
     QAction* quitAction_ = nullptr;
     bool refusalNoted_ = false;      // the "switched off" line is shown once per launch (one window per launch)
     QFormLayout* factsLayout_ = nullptr;

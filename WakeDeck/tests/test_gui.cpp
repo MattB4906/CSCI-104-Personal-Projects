@@ -3316,6 +3316,206 @@ private slots:
         Profile profile = sampleProfile(QStringLiteral("PC"), true, true);
         QVERIFY(static_cast<bool>(MainWindow::defaultFactories()(profile).keepAwake));
     }
+
+    // ---- 1.4.1 B1: Synchronized menus, buttons, and refused-store guards ----
+
+    void menuActionsAndButtonsFollowSelectionCapabilitiesAndRuns() {
+        const auto unmark = clearLaunchMarkAfterwards();
+        QTemporaryDir dir;
+
+        // 1. Empty store: verify all named actions, menu roles, buttons, and empty-store states.
+        {
+            MainWindow empty(ProfileStore(dir.filePath(QStringLiteral("empty.json"))), fakeFactories(std::make_shared<Script>()));
+            const QStringList noRoleActions = {
+                QStringLiteral("newAction"),       QStringLiteral("editAction"),
+                QStringLiteral("duplicateAction"), QStringLiteral("deleteAction"),
+                QStringLiteral("moveUpAction"),    QStringLiteral("moveDownAction"),
+                QStringLiteral("connectOnLaunchAction"), QStringLiteral("copyLinkMenuAction"),
+                QStringLiteral("copyLinkConnectAction"), QStringLiteral("copyLinkCheckAction"),
+                QStringLiteral("copyLinkWakeAction"),    QStringLiteral("copyLinkOpenAction"),
+                QStringLiteral("importProfileAction"),   QStringLiteral("importMoonlightAction"),
+                QStringLiteral("exportProfileAction"),   QStringLiteral("loadExampleAction"),
+                QStringLiteral("wakeConnectAction"),     QStringLiteral("checkNowAction"),
+                QStringLiteral("checkAllAction"),        QStringLiteral("wakeOnlyAction"),
+                QStringLiteral("openClientAction"),      QStringLiteral("cancelRunAction"),
+                QStringLiteral("quitWhenClientClosesAction"), QStringLiteral("notifyWhenReadyAction"),
+                QStringLiteral("howWakingWorksAction")};
+            for (const QString& name : noRoleActions) {
+                auto* act = empty.findChild<QAction*>(name);
+                QVERIFY2(act != nullptr, qPrintable(name));
+                QCOMPARE(act->menuRole(), QAction::NoRole);
+            }
+            auto* quitAct = empty.findChild<QAction*>(QStringLiteral("quitAction"));
+            QVERIFY(quitAct != nullptr);
+            QCOMPARE(quitAct->menuRole(), QAction::QuitRole);
+            auto* aboutAct = empty.findChild<QAction*>(QStringLiteral("aboutAction"));
+            QVERIFY(aboutAct != nullptr);
+            QCOMPARE(aboutAct->menuRole(), QAction::AboutRole);
+
+            auto* addBtn = empty.findChild<QPushButton*>(QStringLiteral("addButton"));
+            auto* editBtn = empty.findChild<QPushButton*>(QStringLiteral("editButton"));
+            auto* delBtn = empty.findChild<QPushButton*>(QStringLiteral("deleteButton"));
+            QVERIFY(addBtn && editBtn && delBtn);
+
+            QVERIFY(empty.findChild<QAction*>(QStringLiteral("newAction"))->isEnabled());
+            QVERIFY(addBtn->isEnabled());
+            QVERIFY(empty.findChild<QAction*>(QStringLiteral("importProfileAction"))->isEnabled());
+            QVERIFY(empty.findChild<QAction*>(QStringLiteral("importMoonlightAction"))->isEnabled());
+            QVERIFY(empty.findChild<QAction*>(QStringLiteral("loadExampleAction"))->isEnabled());
+
+            const QStringList emptyDisabledActions = {
+                QStringLiteral("editAction"),         QStringLiteral("duplicateAction"),
+                QStringLiteral("deleteAction"),       QStringLiteral("moveUpAction"),
+                QStringLiteral("moveDownAction"),     QStringLiteral("exportProfileAction"),
+                QStringLiteral("connectOnLaunchAction"), QStringLiteral("copyLinkMenuAction"),
+                QStringLiteral("wakeConnectAction"),  QStringLiteral("checkNowAction"),
+                QStringLiteral("checkAllAction"),     QStringLiteral("wakeOnlyAction"),
+                QStringLiteral("openClientAction"),   QStringLiteral("cancelRunAction")};
+            for (const QString& name : emptyDisabledActions) {
+                QVERIFY2(!empty.findChild<QAction*>(name)->isEnabled(), qPrintable(name));
+            }
+            QVERIFY(!editBtn->isEnabled());
+            QVERIFY(!delBtn->isEnabled());
+        }
+
+        // 2. Populated store with Full, No Wake, and No Client profiles.
+        const ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        Profile pFull = sampleProfile(QStringLiteral("Full"), true, true);
+        Profile pNoWake = sampleProfile(QStringLiteral("No Wake"), false, true);
+        Profile pNoClient = sampleProfile(QStringLiteral("No Client"), true, false);
+        QVERIFY(store.save({pFull, pNoWake, pNoClient}, nullptr));
+
+        auto script = std::make_shared<Script>();
+        script->statuses = {ProbeStatus::TimedOut};
+        script->probeDelayMs = 200;
+        MainWindow window(store, fakeFactories(script));
+
+        auto act = [&window](const char* name) { return window.findChild<QAction*>(QLatin1String(name)); };
+        auto btn = [&window](const char* name) { return window.findChild<QPushButton*>(QLatin1String(name)); };
+
+        window.selectProfile(QStringLiteral("Full"));
+        QVERIFY(act("wakeConnectAction")->isEnabled());
+        QVERIFY(act("checkNowAction")->isEnabled());
+        QVERIFY(act("wakeOnlyAction")->isEnabled());
+        QVERIFY(act("openClientAction")->isEnabled());
+        QVERIFY(act("editAction")->isEnabled());
+        QVERIFY(act("deleteAction")->isEnabled());
+        QVERIFY(act("exportProfileAction")->isEnabled());
+        QVERIFY(!act("cancelRunAction")->isEnabled());
+
+        window.selectProfile(QStringLiteral("No Wake"));
+        QVERIFY(!act("wakeOnlyAction")->isEnabled());
+        QVERIFY(act("openClientAction")->isEnabled());
+
+        window.selectProfile(QStringLiteral("No Client"));
+        QVERIFY(act("wakeOnlyAction")->isEnabled());
+        QVERIFY(!act("openClientAction")->isEnabled());
+
+        // 3. During Connect-on-Launch countdown: cancelRunAction enabled, AND File/Run actions remain enabled.
+        window.selectProfile(QStringLiteral("Full"));
+        QVERIFY(window.setConnectOnLaunch(QStringLiteral("Full")));
+        window.setLaunchCountdownMs(500);
+        window.beginConnectOnLaunch();
+        QVERIFY(window.isCountingDown());
+        QVERIFY(!window.isRunning());
+        QVERIFY(act("cancelRunAction")->isEnabled());
+        QVERIFY(act("editAction")->isEnabled());
+        QVERIFY(act("checkNowAction")->isEnabled());
+        QVERIFY(act("loadExampleAction")->isEnabled());
+
+        std::optional<bool> checkReady;
+        QObject::connect(&window, &MainWindow::checkFinished, [&checkReady](bool r) { checkReady = r; });
+        act("checkNowAction")->trigger();
+        QVERIFY(!window.isCountingDown());
+        QVERIFY(window.isRunning());
+        QVERIFY(window.timelineTexts().filter(QStringLiteral("Connect on launch cancelled")).size() == 1);
+
+        // 4. During single step (checkNow probe pending): isRunning() == true, cancelRunAction disabled, mutating/start actions disabled.
+        QVERIFY(!act("cancelRunAction")->isEnabled());
+        const QStringList disabledWhileRunning = {
+            QStringLiteral("newAction"),           QStringLiteral("editAction"),
+            QStringLiteral("duplicateAction"),     QStringLiteral("deleteAction"),
+            QStringLiteral("moveUpAction"),        QStringLiteral("moveDownAction"),
+            QStringLiteral("importProfileAction"), QStringLiteral("importMoonlightAction"),
+            QStringLiteral("exportProfileAction"), QStringLiteral("loadExampleAction"),
+            QStringLiteral("wakeConnectAction"),   QStringLiteral("checkNowAction"),
+            QStringLiteral("checkAllAction"),      QStringLiteral("wakeOnlyAction"),
+            QStringLiteral("openClientAction")};
+        for (const QString& name : disabledWhileRunning) {
+            QVERIFY2(!window.findChild<QAction*>(name)->isEnabled(), qPrintable(name));
+        }
+        QVERIFY(!btn("addButton")->isEnabled());
+        QVERIFY(!btn("editButton")->isEnabled());
+        QVERIFY(!btn("deleteButton")->isEnabled());
+        QVERIFY(QTest::qWaitFor([&checkReady] { return checkReady.has_value(); }, 3000));
+        QVERIFY(!window.isRunning());
+        QVERIFY(act("checkNowAction")->isEnabled());
+
+        // 5. During active Session run: cancelRunAction enabled, mutating/start actions disabled, loadExampleAction->trigger() guarded.
+        window.selectProfile(QStringLiteral("No Wake"));  // row 1 so moveUp and moveDown would otherwise be enabled
+        QVERIFY(act("moveUpAction")->isEnabled());
+        QVERIFY(act("moveDownAction")->isEnabled());
+        window.startWakeAndConnect();
+        QVERIFY(window.isRunning());
+        QVERIFY(act("cancelRunAction")->isEnabled());
+        QVERIFY(!btn("addButton")->isEnabled());
+        QVERIFY(!btn("editButton")->isEnabled());
+        QVERIFY(!btn("deleteButton")->isEnabled());
+        for (const QString& name : disabledWhileRunning) {
+            QVERIFY2(!window.findChild<QAction*>(name)->isEnabled(), qPrintable(name));
+        }
+        const std::size_t countBefore = window.profiles().size();
+        act("loadExampleAction")->trigger();
+        QCOMPARE(window.profiles().size(), countBefore);
+
+        std::optional<Outcome> outcome;
+        QObject::connect(&window, &MainWindow::runFinished, [&outcome](Outcome o) { outcome = o; });
+        act("cancelRunAction")->trigger();
+        QVERIFY(QTest::qWaitFor([&outcome] { return outcome.has_value(); }, 3000));
+        QCOMPARE(*outcome, Outcome::Cancelled);
+        QVERIFY(!window.isRunning());
+        QVERIFY(!act("cancelRunAction")->isEnabled());
+        QVERIFY(btn("addButton")->isEnabled());
+        QVERIFY(act("newAction")->isEnabled());
+        QVERIFY(act("editAction")->isEnabled());
+        QVERIFY(act("wakeConnectAction")->isEnabled());
+    }
+
+    void refusedStoreDisablesAllMutatingButtonsAndMenus() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("profiles.json"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("{\"schemaVersion\": 99, \"profiles\": []}");
+        file.close();
+
+        MainWindow window(ProfileStore(path), fakeFactories(std::make_shared<Script>()));
+        QVERIFY(!window.storeRefusal().isEmpty());
+
+        const QStringList disabledButtons = {QStringLiteral("addButton"), QStringLiteral("editButton"), QStringLiteral("deleteButton")};
+        for (const QString& name : disabledButtons) {
+            auto* button = window.findChild<QPushButton*>(name);
+            QVERIFY2(button != nullptr, qPrintable(name));
+            QVERIFY2(!button->isEnabled(), qPrintable(name));
+        }
+
+        const QStringList disabledActions = {
+            QStringLiteral("newAction"),       QStringLiteral("editAction"),
+            QStringLiteral("duplicateAction"), QStringLiteral("deleteAction"),
+            QStringLiteral("moveUpAction"),    QStringLiteral("moveDownAction"),
+            QStringLiteral("importProfileAction"), QStringLiteral("importMoonlightAction"),
+            QStringLiteral("loadExampleAction")};
+        for (const QString& name : disabledActions) {
+            auto* action = window.findChild<QAction*>(name);
+            QVERIFY2(action != nullptr, qPrintable(name));
+            QVERIFY2(!action->isEnabled(), qPrintable(name));
+        }
+
+        auto* howAction = window.findChild<QAction*>(QStringLiteral("howWakingWorksAction"));
+        auto* quitAction = window.findChild<QAction*>(QStringLiteral("quitAction"));
+        QVERIFY(howAction != nullptr && howAction->isEnabled());
+        QVERIFY(quitAction != nullptr && quitAction->isEnabled());
+    }
 };
 
 int main(int argc, char** argv) {

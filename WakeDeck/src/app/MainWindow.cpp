@@ -129,15 +129,17 @@ void MainWindow::buildUi() {
     });
     leftLayout->addWidget(list_, 1);
     auto* leftButtons = new QHBoxLayout;
-    auto* addButton = new QPushButton(QStringLiteral("Add…"), left);
-    addButton->setObjectName(QStringLiteral("addButton"));
+    addButton_ = new QPushButton(QStringLiteral("Add…"), left);
+    addButton_->setObjectName(QStringLiteral("addButton"));
     editButton_ = new QPushButton(QStringLiteral("Edit…"), left);
+    editButton_->setObjectName(QStringLiteral("editButton"));
     deleteButton_ = new QPushButton(QStringLiteral("Delete"), left);
-    leftButtons->addWidget(addButton);
+    deleteButton_->setObjectName(QStringLiteral("deleteButton"));
+    leftButtons->addWidget(addButton_);
     leftButtons->addWidget(editButton_);
     leftButtons->addWidget(deleteButton_);
     leftLayout->addLayout(leftButtons);
-    connect(addButton, &QPushButton::clicked, this, &MainWindow::addNew);
+    connect(addButton_, &QPushButton::clicked, this, &MainWindow::addNew);
     connect(editButton_, &QPushButton::clicked, this, &MainWindow::editCurrent);
     connect(deleteButton_, &QPushButton::clicked, this, &MainWindow::deleteCurrent);
     connect(list_, &QListWidget::currentRowChanged, this, [this](int) {
@@ -306,17 +308,20 @@ void MainWindow::buildUi() {
 
 void MainWindow::buildMenus() {
     QMenu* file = menuBar()->addMenu(QStringLiteral("&File"));
-    QAction* add = file->addAction(QStringLiteral("&New Computer…"), this, &MainWindow::addNew);
-    add->setShortcut(QKeySequence::New);
-    add->setMenuRole(QAction::NoRole);
-    QAction* edit = file->addAction(QStringLiteral("&Edit Computer…"), this, &MainWindow::editCurrent);
-    edit->setMenuRole(QAction::NoRole);
+    newAction_ = file->addAction(QStringLiteral("&New Computer…"), this, &MainWindow::addNew);
+    newAction_->setObjectName(QStringLiteral("newAction"));
+    newAction_->setShortcut(QKeySequence::New);
+    newAction_->setMenuRole(QAction::NoRole);
+    editAction_ = file->addAction(QStringLiteral("&Edit Computer…"), this, &MainWindow::editCurrent);
+    editAction_->setObjectName(QStringLiteral("editAction"));
+    editAction_->setMenuRole(QAction::NoRole);
     duplicateAction_ = file->addAction(QStringLiteral("&Duplicate Computer…"), this, &MainWindow::duplicateCurrent);
     duplicateAction_->setObjectName(QStringLiteral("duplicateAction"));
     duplicateAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_D));
     duplicateAction_->setMenuRole(QAction::NoRole);
-    QAction* deleteAction = file->addAction(QStringLiteral("&Delete Computer"), this, &MainWindow::deleteCurrent);
-    deleteAction->setMenuRole(QAction::NoRole);
+    deleteAction_ = file->addAction(QStringLiteral("&Delete Computer"), this, &MainWindow::deleteCurrent);
+    deleteAction_->setObjectName(QStringLiteral("deleteAction"));
+    deleteAction_->setMenuRole(QAction::NoRole);
     file->addSeparator();
     moveUpAction_ = file->addAction(QStringLiteral("Move &Up"), this, [this] {
         cancelLaunchCountdown();
@@ -366,19 +371,23 @@ void MainWindow::buildMenus() {
     copyLinkWakeAction_ = addCopyLink(QStringLiteral("Wake Only"), QStringLiteral("copyLinkWakeAction"), UrlAction::Wake);
     copyLinkOpenAction_ = addCopyLink(QStringLiteral("Open Client"), QStringLiteral("copyLinkOpenAction"), UrlAction::Open);
     file->addSeparator();
-    QAction* importProfile = file->addAction(QStringLiteral("&Import Profile…"), this, &MainWindow::importProfile);
-    importProfile->setMenuRole(QAction::NoRole);
+    importProfileAction_ = file->addAction(QStringLiteral("&Import Profile…"), this, &MainWindow::importProfile);
+    importProfileAction_->setObjectName(QStringLiteral("importProfileAction"));
+    importProfileAction_->setMenuRole(QAction::NoRole);
     importMoonlightAction_ = file->addAction(QStringLiteral("Import from &Moonlight…"), this, &MainWindow::importMoonlight);
     importMoonlightAction_->setObjectName(QStringLiteral("importMoonlightAction"));
     importMoonlightAction_->setMenuRole(QAction::NoRole);
-    QAction* exportCurrent = file->addAction(QStringLiteral("E&xport Profile…"), this, &MainWindow::exportCurrent);
-    exportCurrent->setMenuRole(QAction::NoRole);
-    QAction* loadExampleAction = file->addAction(QStringLiteral("Load E&xample"), this, [this] {
+    exportProfileAction_ = file->addAction(QStringLiteral("E&xport Profile…"), this, &MainWindow::exportCurrent);
+    exportProfileAction_->setObjectName(QStringLiteral("exportProfileAction"));
+    exportProfileAction_->setMenuRole(QAction::NoRole);
+    loadExampleAction_ = file->addAction(QStringLiteral("Load E&xample"), this, [this] {
         cancelLaunchCountdown();
+        if (isRunning()) return;
         QString error;
         if (!loadExample(&error)) showError(QStringLiteral("Could not load the example"), error);
     });
-    loadExampleAction->setMenuRole(QAction::NoRole);
+    loadExampleAction_->setObjectName(QStringLiteral("loadExampleAction"));
+    loadExampleAction_->setMenuRole(QAction::NoRole);
     file->addSeparator();
     quitAction_ = file->addAction(QStringLiteral("&Quit WakeDeck"), this, &MainWindow::quitApplication);
     quitAction_->setObjectName(QStringLiteral("quitAction"));
@@ -386,19 +395,23 @@ void MainWindow::buildMenus() {
     quitAction_->setShortcut(QKeySequence::Quit);
 
     QMenu* run = menuBar()->addMenu(QStringLiteral("&Run"));
-    QAction* wakeConnect = run->addAction(QStringLiteral("&Wake && Connect"), this, &MainWindow::startWakeAndConnect);
-    wakeConnect->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return));
-    wakeConnect->setMenuRole(QAction::NoRole);
-    QAction* checkNow = run->addAction(QStringLiteral("&Check Now"), this, &MainWindow::startCheckOnly);
-    checkNow->setMenuRole(QAction::NoRole);
+    wakeConnectAction_ = run->addAction(QStringLiteral("&Wake && Connect"), this, &MainWindow::startWakeAndConnect);
+    wakeConnectAction_->setObjectName(QStringLiteral("wakeConnectAction"));
+    wakeConnectAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return));
+    wakeConnectAction_->setMenuRole(QAction::NoRole);
+    checkNowAction_ = run->addAction(QStringLiteral("&Check Now"), this, &MainWindow::startCheckOnly);
+    checkNowAction_->setObjectName(QStringLiteral("checkNowAction"));
+    checkNowAction_->setMenuRole(QAction::NoRole);
     checkAllAction_ = run->addAction(QStringLiteral("Check &All Computers"), this, &MainWindow::startCheckAll);
     checkAllAction_->setObjectName(QStringLiteral("checkAllAction"));
     checkAllAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K));
     checkAllAction_->setMenuRole(QAction::NoRole);
-    QAction* wakeOnly = run->addAction(QStringLiteral("Wake &Only"), this, &MainWindow::startWakeOnly);
-    wakeOnly->setMenuRole(QAction::NoRole);
-    QAction* openClient = run->addAction(QStringLiteral("&Open Client"), this, &MainWindow::startOpenClient);
-    openClient->setMenuRole(QAction::NoRole);
+    wakeOnlyAction_ = run->addAction(QStringLiteral("Wake &Only"), this, &MainWindow::startWakeOnly);
+    wakeOnlyAction_->setObjectName(QStringLiteral("wakeOnlyAction"));
+    wakeOnlyAction_->setMenuRole(QAction::NoRole);
+    openClientAction_ = run->addAction(QStringLiteral("&Open Client"), this, &MainWindow::startOpenClient);
+    openClientAction_->setObjectName(QStringLiteral("openClientAction"));
+    openClientAction_->setMenuRole(QAction::NoRole);
     run->addSeparator();
     cancelRunAction_ = run->addAction(QStringLiteral("Cancel"), this, &MainWindow::cancelRun);
     cancelRunAction_->setObjectName(QStringLiteral("cancelRunAction"));
@@ -425,8 +438,9 @@ void MainWindow::buildMenus() {
             [](bool on) { QSettings().setValue(QLatin1String(kNotifyWhenReadyKey), on); });
 
     QMenu* help = menuBar()->addMenu(QStringLiteral("&Help"));
-    QAction* howWakingWorks = help->addAction(QStringLiteral("How Waking &Works"), this, &MainWindow::showHowWakingWorks);
-    howWakingWorks->setMenuRole(QAction::NoRole);
+    howWakingWorksAction_ = help->addAction(QStringLiteral("How Waking &Works"), this, &MainWindow::showHowWakingWorks);
+    howWakingWorksAction_->setObjectName(QStringLiteral("howWakingWorksAction"));
+    howWakingWorksAction_->setMenuRole(QAction::NoRole);
     QAction* aboutAction = help->addAction(QStringLiteral("&About WakeDeck"), this, &MainWindow::showAbout);
     aboutAction->setObjectName(QStringLiteral("aboutAction"));
     aboutAction->setMenuRole(QAction::AboutRole);
@@ -601,6 +615,7 @@ void MainWindow::selectProfile(const QString& name) {
 
 void MainWindow::addNew() {
     cancelLaunchCountdown();
+    if (isRunning()) return;
     if (!storeWritable(nullptr)) return;
     Profile blank;
     ProfileEditorDialog dialog(blank, true, this);
@@ -719,6 +734,7 @@ void MainWindow::deleteCurrent() {
 
 void MainWindow::importProfile() {
     cancelLaunchCountdown();
+    if (isRunning()) return;
     if (!storeWritable(nullptr)) return;
     const QString file = QFileDialog::getOpenFileName(this, QStringLiteral("Import a profile"), QString(),
                                                       QStringLiteral("WakeDeck profiles (*.json);;All files (*)"));
@@ -739,6 +755,7 @@ void MainWindow::importProfile() {
 
 void MainWindow::exportCurrent() {
     cancelLaunchCountdown();
+    if (isRunning()) return;
     const Profile* profile = currentProfile();
     if (!profile) return;
     const QString suggested = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + QLatin1Char('/') +
@@ -781,6 +798,7 @@ int MainWindow::importMoonlightHosts(const std::vector<MoonlightHost>& hosts, bo
 
 void MainWindow::importMoonlight() {
     cancelLaunchCountdown();
+    if (isRunning()) return;
     if (!storeWritable(nullptr)) return;
     const auto result = moonlightReader_ ? moonlightReader_() : readMoonlightFile();
     if (!result.ok || result.hosts.empty()) {
@@ -1004,6 +1022,7 @@ void MainWindow::startCheckAll() {
 
 void MainWindow::setRunning(bool running) {
     const Profile* profile = currentProfile();
+    const bool canAct = !running && storeRefusal_.isEmpty();
     wakeConnectButton_->setEnabled(!running && profile);
     checkButton_->setEnabled(!running && profile);
     wakeOnlyButton_->setEnabled(!running && profile && profile->wake.has_value());
@@ -1011,21 +1030,31 @@ void MainWindow::setRunning(bool running) {
     // Only a full run, or a Connect on Launch countdown, can be cancelled.
     cancelButton_->setVisible(session_ != nullptr || isCountingDown());
     keepWaitingButton_->setVisible(false);
-    editButton_->setEnabled(!running && profile);
-    deleteButton_->setEnabled(!running && profile);
+    if (addButton_) addButton_->setEnabled(canAct);
+    editButton_->setEnabled(canAct && profile != nullptr);
+    deleteButton_->setEnabled(canAct && profile != nullptr);
     list_->setEnabled(!running);
 
-    const bool canDrag = !running && storeRefusal_.isEmpty();
-    list_->setDragDropMode(canDrag ? QAbstractItemView::InternalMove : QAbstractItemView::NoDragDrop);
+    list_->setDragDropMode(canAct ? QAbstractItemView::InternalMove : QAbstractItemView::NoDragDrop);
 
     const int row = list_->currentRow();
     const int count = list_->count();
-    const bool canAct = !running && storeRefusal_.isEmpty();
+    if (newAction_) newAction_->setEnabled(canAct);
+    if (editAction_) editAction_->setEnabled(canAct && profile != nullptr);
     if (duplicateAction_) duplicateAction_->setEnabled(canAct && profile != nullptr);
+    if (deleteAction_) deleteAction_->setEnabled(canAct && profile != nullptr);
     if (moveUpAction_) moveUpAction_->setEnabled(canAct && profile != nullptr && row > 0);
     if (moveDownAction_) moveDownAction_->setEnabled(canAct && profile != nullptr && row >= 0 && row < count - 1);
+    if (importProfileAction_) importProfileAction_->setEnabled(canAct);
     if (importMoonlightAction_) importMoonlightAction_->setEnabled(canAct);
+    if (exportProfileAction_) exportProfileAction_->setEnabled(!running && profile != nullptr);
+    if (loadExampleAction_) loadExampleAction_->setEnabled(canAct);
+    if (wakeConnectAction_) wakeConnectAction_->setEnabled(!running && profile != nullptr);
+    if (checkNowAction_) checkNowAction_->setEnabled(!running && profile != nullptr);
     if (checkAllAction_) checkAllAction_->setEnabled(!running && !profiles_.empty());
+    if (wakeOnlyAction_) wakeOnlyAction_->setEnabled(!running && profile != nullptr && profile->wake.has_value());
+    if (openClientAction_) openClientAction_->setEnabled(!running && profile != nullptr && profile->client.preset != ClientConfig::Preset::None);
+    if (cancelRunAction_) cancelRunAction_->setEnabled(session_ != nullptr || isCountingDown());
     if (connectOnLaunchAction_) {
         connectOnLaunchAction_->setEnabled(profile != nullptr);
         connectOnLaunchAction_->setChecked(profile != nullptr && isLaunchMarked(profile->name));
