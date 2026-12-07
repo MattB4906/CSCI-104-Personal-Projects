@@ -574,7 +574,10 @@ bool MainWindow::addProfile(Profile profile, QString* error) {
     const bool replacing = findProfile(profiles_, name) != nullptr;
     upsertProfile(profiles_, std::move(profile));
     if (!saveProfiles(error)) return false;
-    if (replacing) clearBadge(name);
+    if (replacing) {
+        clearBadge(name);
+        moveLaunchMark(name, name);
+    }
     refreshList();
     selectProfile(name);
     return true;
@@ -777,7 +780,7 @@ int MainWindow::importMoonlightHosts(const std::vector<MoonlightHost>& hosts, bo
                                [&p](const Profile& existing) { return sameProfileName(existing.name, p.name); });
         if (it != profiles_.end()) {
             if (replaceExisting) {
-                replacedNames.append(it->name);
+                replacedNames.append(p.name);
                 *it = std::move(p);
                 ++imported;
             }
@@ -790,6 +793,7 @@ int MainWindow::importMoonlightHosts(const std::vector<MoonlightHost>& hosts, bo
         if (!saveProfiles(error)) return -1;
         for (const QString& name : replacedNames) {
             clearBadge(name);
+            moveLaunchMark(name, name);
         }
         refreshList();
     }

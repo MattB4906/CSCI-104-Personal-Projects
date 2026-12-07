@@ -140,6 +140,7 @@ void ProfileEditorDialog::buildUi() {
     auto* checkTestRow = new QHBoxLayout;
     checkTestButton_ = new QPushButton(QStringLiteral("Test check"), checkBox);
     checkTestLabel_ = new QLabel(checkBox);
+    checkTestLabel_->setObjectName(QStringLiteral("checkTestLabel"));
     checkTestLabel_->setWordWrap(true);
     checkTestRow->addWidget(checkTestButton_);
     checkTestRow->addWidget(checkTestLabel_, 1);
@@ -268,6 +269,10 @@ void ProfileEditorDialog::updateEnabledFields() {
     launchCombo_->setEnabled(moonlight);
     appEdit_->setEnabled(moonlight && launchCombo_->currentData().toString() == QLatin1String("stream"));
     chooseMoonlightAppButton_->setEnabled(appEdit_->isEnabled());
+    if (!chooseMoonlightAppButton_->isEnabled() && showingMoonlightPickerFeedback_) {
+        clientTestLabel_->clear();
+        showingMoonlightPickerFeedback_ = false;
+    }
     argsEdit_->setEnabled(custom);
     clientTestButton_->setEnabled(moonlight || custom);
 }
@@ -450,10 +455,11 @@ void ProfileEditorDialog::chooseTailscale() {
         if (isVisible()) {
             QMessageBox::information(this, QStringLiteral("Tailscale"), msg);
         }
+        showingTailscalePickerFeedback_ = true;
         checkTestLabel_->setText(msg);
         return;
     }
-    connect(reader, &TailscaleReader::finished, this, [this, reader](const TailscaleStatus& status) {
+    connect(reader, &TailscaleReader::finished, this, [this, reader](TailscaleStatus status) {
         chooseTailscaleButton_->setEnabled(true);
         reader->deleteLater();
         QString errorMsg;
@@ -468,10 +474,15 @@ void ProfileEditorDialog::chooseTailscale() {
             if (isVisible()) {
                 QMessageBox::information(this, QStringLiteral("Tailscale"), errorMsg);
             }
+            showingTailscalePickerFeedback_ = true;
             checkTestLabel_->setText(errorMsg);
             return;
         }
 
+        if (showingTailscalePickerFeedback_) {
+            checkTestLabel_->clear();
+            showingTailscalePickerFeedback_ = false;
+        }
         QDialog dlg(this);
         dlg.setWindowTitle(QStringLiteral("Choose Tailscale Computer"));
         auto* layout = new QVBoxLayout(&dlg);
@@ -502,6 +513,7 @@ void ProfileEditorDialog::chooseTailscale() {
 }
 
 void ProfileEditorDialog::testCheck() {
+    showingTailscalePickerFeedback_ = false;
     QString error;
     const auto profile = collect(&error);
     if (!profile) {
@@ -512,6 +524,7 @@ void ProfileEditorDialog::testCheck() {
     Probe* probe = makeProbe(profile->check, this);
     connect(probe, &Probe::finished, this, [this, probe](const ProbeResult& result) {
         probe->deleteLater();
+        showingTailscalePickerFeedback_ = false;
         checkTestLabel_->setText(result.ready() ? QStringLiteral("Ready: %1 (%2 ms)").arg(result.detail).arg(result.elapsedMs)
                                                 : QStringLiteral("Not ready: %1 (%2)").arg(statusName(result.status), result.detail));
     });

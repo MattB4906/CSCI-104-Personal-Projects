@@ -79,6 +79,7 @@ private:
     QSpinBox* overallSpin_ = nullptr;
     QPushButton* checkTestButton_ = nullptr;
     QLabel* checkTestLabel_ = nullptr;
+    bool showingTailscalePickerFeedback_ = false;
 
     QComboBox* clientCombo_ = nullptr;
     QLineEdit* clientPathEdit_ = nullptr;

@@ -2788,12 +2788,21 @@ private slots:
 
         Profile replacement = sampleProfile(QStringLiteral("A2"), false, false);
         QVERIFY(window.addProfile(replacement));  // a computer of the same name replaces it
-        QVERIFY2(sameProfileName(window.connectOnLaunchName(), QStringLiteral("a2")), qPrintable(window.connectOnLaunchName()));
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("A2"));
+
+        Profile lowerAgain = replacement;
+        lowerAgain.name = QStringLiteral("a2");
+        QVERIFY(window.updateProfile(QStringLiteral("A2"), lowerAgain));
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("a2"));
+
         MoonlightHost host;
         host.name = QStringLiteral("A2");
         host.localAddress = QStringLiteral("192.0.2.30");
         QCOMPARE(window.importMoonlightHosts({host}, true), 1);  // replaced by an import
-        QVERIFY2(sameProfileName(window.connectOnLaunchName(), QStringLiteral("a2")), qPrintable(window.connectOnLaunchName()));
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("A2"));
+
+        QVERIFY(window.addProfile(sampleProfile(QStringLiteral("b"), false, false)));  // replacing an unmarked computer leaves the mark alone
+        QCOMPARE(window.connectOnLaunchName(), QStringLiteral("A2"));
 
         Profile otherRenamed = sampleProfile(QStringLiteral("C2"), true, true);
         QVERIFY(window.updateProfile(QStringLiteral("C"), otherRenamed));  // other computers leave it alone
@@ -3515,6 +3524,111 @@ private slots:
         auto* quitAction = window.findChild<QAction*>(QStringLiteral("quitAction"));
         QVERIFY(howAction != nullptr && howAction->isEnabled());
         QVERIFY(quitAction != nullptr && quitAction->isEnabled());
+    }
+
+    // ---- 1.4.1 B2: Picker error feedback cleanup ----
+
+    void pickerErrorFeedbackClearsOnRetryAndModeChangeWithoutClearingTestOutput() {
+        auto findButtonByText = [](QDialog& dlg, const QString& text) -> QPushButton* {
+            for (QPushButton* button : dlg.findChildren<QPushButton*>()) {
+                if (button->text() == text) return button;
+            }
+            return nullptr;
+        };
+
+        // 1. Tailscale picker retry clears earlier Tailscale error without wiping Test check output.
+        {
+            Profile p = sampleProfile(QStringLiteral("Test"), false, false);
+            ProfileEditorDialog dialog(p, false);
+            auto* chooseTailscaleBtn = dialog.findChild<QPushButton*>(QStringLiteral("chooseTailscaleButton"));
+            auto* hostEdit = dialog.findChild<QLineEdit*>(QStringLiteral("hostEdit"));
+            auto* checkTestLabel = dialog.findChild<QLabel*>(QStringLiteral("checkTestLabel"));
+            auto* testCheckBtn = findButtonByText(dialog, QStringLiteral("Test check"));
+            QVERIFY(chooseTailscaleBtn && hostEdit && checkTestLabel && testCheckBtn);
+
+            int readCall = 0;
+            dialog.setTailscaleReaderFactory([&readCall](QObject* parent) -> TailscaleReader* {
+                ++readCall;
+                TailscaleStatus status;
+                status.available = true;
+                if (readCall == 1) {
+                    status.backendState = QStringLiteral("Stopped");
+                } else {
+                    status.backendState = QStringLiteral("Running");
+                    TailscalePeer peer;
+                    peer.hostName = QStringLiteral("living-room-pc");
+                    peer.dnsName = QStringLiteral("living-room-pc.example-tailnet.ts.net.");
+                    peer.addresses = {QStringLiteral("100.64.0.10")};
+                    peer.online = true;
+                    status.peers.push_back(peer);
+                }
+                return new FakeTailscaleReader(status, parent);
+            });
+
+            chooseTailscaleBtn->click();
+            QTRY_COMPARE_WITH_TIMEOUT(checkTestLabel->text(), QStringLiteral("Tailscale is not running (state: Stopped)"), 3000);
+
+            auto pickTailscalePeer = [&](QPushButton* btn) {
+                bool picked = false;
+                QTimer timer;
+                timer.setInterval(10);
+                QObject::connect(&timer, &QTimer::timeout, [&picked, &timer] {
+                    auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    if (!modal || modal->windowTitle() != QLatin1String("Choose Tailscale Computer")) return;
+                    picked = true;
+                    timer.stop();
+                    modal->accept();
+                });
+                timer.start();
+                btn->click();
+                return QTest::qWaitFor([&picked] { return picked; }, 3000);
+            };
+
+            QVERIFY(pickTailscalePeer(chooseTailscaleBtn));
+            QCOMPARE(hostEdit->text(), QStringLiteral("living-room-pc.example-tailnet.ts.net"));
+            QVERIFY2(checkTestLabel->text().isEmpty(), qPrintable(checkTestLabel->text()));
+
+            // Now set checkTestLabel via Test check (invalid empty host -> validation message), restore host,
+            // and verify a subsequent Choose from Tailscale… leaves Test check's output intact.
+            hostEdit->clear();
+            testCheckBtn->click();
+            const QString testCheckMsg = checkTestLabel->text();
+            QVERIFY(!testCheckMsg.isEmpty());
+            hostEdit->setText(QStringLiteral("192.0.2.10"));
+            QVERIFY(pickTailscalePeer(chooseTailscaleBtn));
+            QCOMPARE(checkTestLabel->text(), testCheckMsg);
+        }
+
+        // 2. Moonlight picker mode switch clears stale Moonlight picker error without wiping Find client output.
+        {
+            Profile p = sampleProfile(QStringLiteral("Living Room PC"), false, false);
+            p.client.preset = ClientConfig::Preset::Moonlight;
+            p.client.launchMode = QStringLiteral("stream");
+            p.client.appName = QStringLiteral("Desktop");
+            ProfileEditorDialog dialog(p, false);
+            dialog.setMoonlightReader([] { return fakeMoonlight(false); });
+
+            auto* chooseMoonlightBtn = dialog.findChild<QPushButton*>(QStringLiteral("chooseMoonlightAppButton"));
+            auto* launchCombo = dialog.findChild<QComboBox*>(QStringLiteral("launchCombo"));
+            auto* clientTestLabel = dialog.findChild<QLabel*>(QStringLiteral("clientTestLabel"));
+            auto* findClientBtn = findButtonByText(dialog, QStringLiteral("Find client"));
+            QVERIFY(chooseMoonlightBtn && launchCombo && clientTestLabel && findClientBtn);
+
+            QVERIFY(pickMoonlightApp(chooseMoonlightBtn, 0).isEmpty());
+            QVERIFY(clientTestLabel->text().contains(QStringLiteral("Moonlight has no saved apps yet")));
+
+            launchCombo->setCurrentIndex(0);  // Open Moonlight
+            QVERIFY2(clientTestLabel->text().isEmpty(), qPrintable(clientTestLabel->text()));
+
+            findClientBtn->click();
+            const QString findOutput = clientTestLabel->text();
+            QVERIFY(!findOutput.isEmpty());
+
+            launchCombo->setCurrentIndex(1);  // Start streaming an app
+            QCOMPARE(clientTestLabel->text(), findOutput);
+            launchCombo->setCurrentIndex(0);  // Open Moonlight
+            QCOMPARE(clientTestLabel->text(), findOutput);
+        }
     }
 };
 
