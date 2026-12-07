@@ -12,6 +12,7 @@
 #include "engine/Profile.h"
 #include "engine/ProfileStore.h"
 #include "engine/TimingHistory.h"
+#include "engine/UrlCommand.h"
 
 namespace wakedeck::cli {
 namespace {
@@ -262,6 +263,31 @@ int importMoonlight(const ProfileStore& store, const Flags& flags) {
     return 0;
 }
 
+int link(const ProfileStore& store, const QString& name, const std::optional<QString>& actionText) {
+    UrlAction action = UrlAction::Connect;
+    if (actionText.has_value()) {
+        const std::optional<UrlAction> parsed = parseUrlAction(*actionText);
+        if (!parsed) {
+            return usageError("invalid --action '" + text(*actionText) + "' (expected connect, check, wake, or open)",
+                              printProfileUsage);
+        }
+        action = *parsed;
+    }
+
+    std::vector<Profile> profiles;
+    if (!loadOrExplain(store, profiles)) return kExitProblem;
+    const Profile* profile = findProfile(profiles, name);
+    if (!profile) return problem(QStringLiteral("profile \"%1\" not found in %2").arg(name, store.path()));
+    if (action == UrlAction::Wake && !profile->wake) {
+        return problem(QStringLiteral("profile \"%1\" has waking switched off").arg(profile->name));
+    }
+    if (action == UrlAction::Open && profile->client.preset == ClientConfig::Preset::None) {
+        return problem(QStringLiteral("profile \"%1\" has no client configured").arg(profile->name));
+    }
+    std::cout << formatWakeDeckUrl(action, profile->name).toString(QUrl::FullyEncoded).toStdString() << "\n";
+    return 0;
+}
+
 }  // namespace
 
 void printProfileUsage(std::ostream& out) {
@@ -280,6 +306,7 @@ void printProfileUsage(std::ostream& out) {
            "  wakedeck-cli profile import <file.json> [--replace]\n"
            "  wakedeck-cli profile import-moonlight [--from <file>] [--replace] [--dry-run]\n"
            "  wakedeck-cli profile export <name> <file.json>\n"
+           "  wakedeck-cli profile link <name> [--action connect|check|wake|open]\n"
            "\n"
            "Every form accepts --store <file> to use another profiles file. The default is\n"
            "~/Library/Application Support/WakeDeck/profiles.json. Names are matched without regard to case.\n"
@@ -296,6 +323,7 @@ int runProfile(const std::vector<std::string>& args) {
     valued.insert("--store");
     valued.insert("--to");
     valued.insert("--from");
+    valued.insert("--action");
     std::set<std::string> switches = sessionSwitchFlags();
     switches.insert("--replace");
     switches.insert("--dry-run");
@@ -304,11 +332,14 @@ int runProfile(const std::vector<std::string>& args) {
         printProfileUsage(std::cout);
         return 0;
     }
-    if (flags.positional.empty()) return usageError("a subcommand is required: list, show, add, remove, duplicate, move, import, import-moonlight or export", printProfileUsage);
+    if (flags.positional.empty()) return usageError("a subcommand is required: list, show, add, remove, duplicate, move, import, import-moonlight, export or link", printProfileUsage);
 
     const ProfileStore store(flags.has("--store") ? QString::fromStdString(flags.valueOr("--store", ""))
                                                   : ProfileStore::defaultPath());
     const std::string& sub = flags.positional.front();
+    if (sub != "link" && flags.has("--action")) {
+        return usageError("--action is only valid with link", printProfileUsage);
+    }
     const std::size_t extra = flags.positional.size() - 1;
     const auto positional = [&flags](std::size_t index) { return QString::fromStdString(flags.positional.at(index)); };
 
@@ -348,6 +379,21 @@ int runProfile(const std::vector<std::string>& args) {
     if (sub == "export") {
         if (extra != 2) return usageError("export needs a profile name and a file", printProfileUsage);
         return exportFile(store, positional(1), positional(2));
+    }
+    if (sub == "link") {
+        if (extra != 1) return usageError("link needs exactly one profile name", printProfileUsage);
+        for (const auto& entry : flags.values) {
+            if (entry.first != "--store" && entry.first != "--action") {
+                return usageError("link only accepts --action and --store", printProfileUsage);
+            }
+        }
+        if (!flags.switches.empty()) {
+            return usageError("link only accepts --action and --store", printProfileUsage);
+        }
+        const std::optional<QString> actionText =
+            flags.has("--action") ? std::optional<QString>(QString::fromStdString(flags.valueOr("--action", "")))
+                                  : std::nullopt;
+        return link(store, positional(1), actionText);
     }
     return usageError("unknown subcommand '" + sub + "'", printProfileUsage);
 }

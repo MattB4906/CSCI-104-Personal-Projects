@@ -30,6 +30,7 @@
 #include "engine/ServiceProbe.h"
 #include "engine/Session.h"
 #include "engine/Tailscale.h"
+#include "engine/UrlCommand.h"
 
 using namespace wakedeck;
 
@@ -2050,6 +2051,26 @@ private slots:
         checker.start();
         QTRY_VERIFY(finishedFired);
         QCOMPARE(receivedTimeoutMs, 4500);
+    }
+
+    void urlCommandRoundTripAndActions() {
+        QVERIFY(parseUrlAction(QStringLiteral("Connect")) == UrlAction::Connect);
+        QVERIFY(parseUrlAction(QStringLiteral("check")) == UrlAction::Check);
+        QVERIFY(parseUrlAction(QStringLiteral("WAKE")) == UrlAction::Wake);
+        QVERIFY(parseUrlAction(QStringLiteral(" open ")) == UrlAction::Open);
+        QVERIFY(!parseUrlAction(QString()).has_value());
+        QVERIFY(!parseUrlAction(QStringLiteral("bogus")).has_value());
+        QCOMPARE(urlActionName(UrlAction::Connect), QStringLiteral("connect"));
+        QCOMPARE(urlActionName(UrlAction::Check), QStringLiteral("check"));
+        QCOMPARE(urlActionName(UrlAction::Wake), QStringLiteral("wake"));
+        QCOMPARE(urlActionName(UrlAction::Open), QStringLiteral("open"));
+
+        const QUrl url = formatWakeDeckUrl(UrlAction::Check, QStringLiteral("R&D / Lab 100% #2"));
+        QString error;
+        const auto parsed = parseWakeDeckUrl(url, &error);
+        QVERIFY2(parsed.has_value(), qPrintable(error));
+        QCOMPARE(parsed->action, UrlAction::Check);
+        QCOMPARE(parsed->profileName, QStringLiteral("R&D / Lab 100% #2"));
     }
 };
 

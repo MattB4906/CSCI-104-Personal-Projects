@@ -76,6 +76,8 @@ add_library(wakedeck_engine STATIC
   src/engine/ProcessWatcher.h
   src/engine/ProcessWatcher.cpp
   src/engine/KeepAwake.h
+  src/engine/UrlCommand.h
+  src/engine/UrlCommand.cpp
   src/mac/AppLocator.mm
   src/mac/KeepAwake.mm)
 set_source_files_properties(src/mac/AppLocator.mm src/mac/KeepAwake.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -109,7 +111,6 @@ add_library(wakedeck_ui STATIC
   src/app/Diagnose.h
   src/app/Diagnose.cpp
   src/app/UrlCommand.h
-  src/app/UrlCommand.cpp
   src/mac/SystemServices.mm)
 target_include_directories(wakedeck_ui PUBLIC src)
 target_link_libraries(wakedeck_ui PUBLIC wakedeck_engine Qt6::Widgets)

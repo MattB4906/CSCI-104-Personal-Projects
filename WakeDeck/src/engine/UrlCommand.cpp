@@ -1,8 +1,27 @@
-#include "UrlCommand.h"
+#include "engine/UrlCommand.h"
 
 #include <QUrlQuery>
 
-namespace wakedeck::app {
+namespace wakedeck {
+
+std::optional<UrlAction> parseUrlAction(const QString& text) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.compare(QStringLiteral("connect"), Qt::CaseInsensitive) == 0) return UrlAction::Connect;
+    if (trimmed.compare(QStringLiteral("check"), Qt::CaseInsensitive) == 0) return UrlAction::Check;
+    if (trimmed.compare(QStringLiteral("wake"), Qt::CaseInsensitive) == 0) return UrlAction::Wake;
+    if (trimmed.compare(QStringLiteral("open"), Qt::CaseInsensitive) == 0) return UrlAction::Open;
+    return std::nullopt;
+}
+
+QString urlActionName(UrlAction action) {
+    switch (action) {
+    case UrlAction::Connect: return QStringLiteral("connect");
+    case UrlAction::Check: return QStringLiteral("check");
+    case UrlAction::Wake: return QStringLiteral("wake");
+    case UrlAction::Open: break;
+    }
+    return QStringLiteral("open");
+}
 
 std::optional<UrlCommand> parseWakeDeckUrl(const QUrl& url, QString* error) {
     if (!url.isValid()) {
@@ -34,16 +53,8 @@ std::optional<UrlCommand> parseWakeDeckUrl(const QUrl& url, QString* error) {
         }
     }
 
-    UrlAction action = UrlAction::Connect;
-    if (actionStr.compare(QStringLiteral("connect"), Qt::CaseInsensitive) == 0) {
-        action = UrlAction::Connect;
-    } else if (actionStr.compare(QStringLiteral("check"), Qt::CaseInsensitive) == 0) {
-        action = UrlAction::Check;
-    } else if (actionStr.compare(QStringLiteral("wake"), Qt::CaseInsensitive) == 0) {
-        action = UrlAction::Wake;
-    } else if (actionStr.compare(QStringLiteral("open"), Qt::CaseInsensitive) == 0) {
-        action = UrlAction::Open;
-    } else {
+    const std::optional<UrlAction> action = parseUrlAction(actionStr);
+    if (!action) {
         if (error) *error = QStringLiteral("Unknown action \"%1\" in URL").arg(actionStr);
         return std::nullopt;
     }
@@ -73,29 +84,15 @@ std::optional<UrlCommand> parseWakeDeckUrl(const QUrl& url, QString* error) {
         return std::nullopt;
     }
 
-    return UrlCommand{action, profile};
+    return UrlCommand{*action, profile};
 }
-
-namespace {
-
-QString actionName(UrlAction action) {
-    switch (action) {
-    case UrlAction::Connect: return QStringLiteral("connect");
-    case UrlAction::Check: return QStringLiteral("check");
-    case UrlAction::Wake: return QStringLiteral("wake");
-    case UrlAction::Open: break;
-    }
-    return QStringLiteral("open");
-}
-
-}  // namespace
 
 QUrl formatWakeDeckUrl(UrlAction action, const QString& profileName) {
     const QString name = profileName.trimmed();
     const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(name));  // everything but A-Z a-z 0-9 - . _ ~
     QUrl url;
     url.setScheme(QStringLiteral("wakedeck"));
-    url.setHost(actionName(action));
+    url.setHost(urlActionName(action));
     // The parser splits the path at '/' and decodes it twice (QUrl::path(),
     // then fromPercentEncoding), so a name with '/' or '%' goes into the query,
     // which it decodes once.
@@ -107,4 +104,4 @@ QUrl formatWakeDeckUrl(UrlAction action, const QString& profileName) {
     return url;
 }
 
-}  // namespace wakedeck::app
+}  // namespace wakedeck

@@ -113,6 +113,7 @@ contains "profile help names --resend-s" "--resend-s" -- profile --help
 contains "profile help names duplicate" "duplicate" -- profile --help
 contains "profile help names move" "move" -- profile --help
 contains "profile help names import-moonlight" "import-moonlight" -- profile --help
+contains "profile help names link" "link" -- profile --help
 contains "check help names --profile" "--profile" -- check --help
 contains "check help names --all" "--all" -- check --help
 
@@ -120,6 +121,7 @@ contains "version string" "wakedeck-cli 1.4.0" -- --version
 contains "help lists check" "check" -- --help
 contains "help lists connect" "connect" -- --help
 contains "help lists profile" "profile" -- --help
+contains "general help names link" "link" -- --help
 contains "help lists launch" "launch" -- --help
 
 # The launch command, with harmless clients only: /usr/bin/true and /bin/echo.
@@ -294,6 +296,64 @@ if ! cmp -s "$F2STORE" "$F2DIR/before_skip.json"; then
 fi
 contains "import-moonlight replace" "Imported 1 computer" -- profile import-moonlight --from "$MLFILE" --store "$F2STORE" --replace
 rm -rf "$F2DIR"
+
+# Profile link (1.4.1)
+LINKDIR=$(mktemp -d)
+LINKSTORE="$LINKDIR/profiles.json"
+expect 0 "profile add Living Room PC for link" -- profile add --store "$LINKSTORE" --name "Living Room PC" \
+    --check-host 192.0.2.10 --mac "$MAC" --to "$TO" --client moonlight
+expect 0 "profile add Always On for link" -- profile add --store "$LINKSTORE" --name "Always On" \
+    --check-host 192.0.2.11 --client custom --client-path /usr/bin/true
+expect 0 "profile add Headless for link" -- profile add --store "$LINKSTORE" --name "Headless" \
+    --check-host 192.0.2.12 --mac "$MAC" --to "$TO" --client none
+expect 0 "profile add special chars for link" -- profile add --store "$LINKSTORE" --name "R&D / Lab 100% #2" \
+    --check-host 192.0.2.13 --client none
+
+check_exact_link() {
+    what=$1
+    want=$2
+    shift 2
+    out=$("$CLI" "$@" 2>/dev/null)
+    rc=$?
+    total=$((total + 1))
+    if [ "$rc" -ne 0 ] || [ "$out" != "$want" ]; then
+        failed=$((failed + 1))
+        echo "FAILED: $what: exit=$rc stdout='$out' expected='$want'"
+    fi
+}
+
+check_exact_link "profile link default connect" "wakedeck://connect/Living%20Room%20PC" \
+    profile link "Living Room PC" --store "$LINKSTORE"
+check_exact_link "profile link canonical casing check" "wakedeck://check/Living%20Room%20PC" \
+    profile link "living room pc" --action check --store "$LINKSTORE"
+check_exact_link "profile link uppercase action wake" "wakedeck://wake/Living%20Room%20PC" \
+    profile link "Living Room PC" --action WAKE --store "$LINKSTORE"
+check_exact_link "profile link open" "wakedeck://open/Living%20Room%20PC" \
+    profile link "Living Room PC" --action open --store "$LINKSTORE"
+
+out=$("$CLI" profile link "r&d / lab 100% #2" --action check --store "$LINKSTORE" 2>/dev/null)
+rc=$?
+total=$((total + 1))
+case "$rc:$out" in
+    0:wakedeck://check\?profile=R%26D%20%2F%20Lab%20100%25%20%232*) ;;
+    *) failed=$((failed + 1)); echo "FAILED: profile link query encoding: exit=$rc stdout='$out'" ;;
+esac
+
+expect 2 "profile link wake on no-wake profile" -- profile link "Always On" --action wake --store "$LINKSTORE"
+contains "profile link wake error mentions waking off" "has waking switched off" -- profile link "Always On" --action wake --store "$LINKSTORE"
+expect 2 "profile link open on no-client profile" -- profile link "Headless" --action open --store "$LINKSTORE"
+contains "profile link open error mentions no client" "has no client configured" -- profile link "Headless" --action open --store "$LINKSTORE"
+expect 2 "profile link unknown profile" -- profile link "Unknown" --store "$LINKSTORE"
+contains "profile link unknown error mentions not found" "not found" -- profile link "Unknown" --store "$LINKSTORE"
+
+expect 1 "profile link missing name" -- profile link --store "$LINKSTORE"
+expect 1 "profile link extra positional arg" -- profile link "A" "B" --store "$LINKSTORE"
+expect 1 "profile link invalid action" -- profile link "Living Room PC" --action bogus --store "$LINKSTORE"
+expect 1 "profile link rejects --replace" -- profile link "Living Room PC" --replace --store "$LINKSTORE"
+expect 1 "profile link rejects --dry-run" -- profile link "Living Room PC" --dry-run --store "$LINKSTORE"
+expect 1 "profile link rejects --mac" -- profile link "Living Room PC" --mac "$MAC" --store "$LINKSTORE"
+expect 1 "profile list rejects --action" -- profile list --action connect --store "$LINKSTORE"
+rm -rf "$LINKDIR"
 
 # A version 1 store: read as it is, kept once as profiles.v1-backup.json when first replaced.
 V1DIR=$(mktemp -d)
