@@ -16,7 +16,7 @@ B.S. Computer Science and Business Administration (CSBA)
 |---|---|
 | [Trojan Help Desk Priority Queue](./Trojan%20Help%20Desk%20Priority%20Queue/) | Console-based ticket manager using a custom binary min-heap with FIFO ordering among equal-priority tickets |
 | [Trojan Campus Explorer](./Trojan%20Campus%20Explorer/) | Campus graph traversal using interchangeable FIFO and alphabetical priority frontiers |
-| [WakeDeck](./WakeDeck/README.md) | macOS app and command-line tool that wake a saved computer, wait for Sunshine or a TCP service, and open the client. Version 1.4.0 adds Connect on Launch, Copy Link, a Moonlight app picker and an idle-sleep hold during Wake & Connect. |
+| [WakeDeck](./WakeDeck/README.md) | macOS app and command-line tool that wake a saved computer, wait for Sunshine or a TCP service, and open the client. Version 1.4.1 adds `wakedeck-cli profile link`, synchronized menu/button states and store-refusal guards, and Connect-on-Launch/picker polish on top of 1.4.0. |
 
 ## Tech Stack
 

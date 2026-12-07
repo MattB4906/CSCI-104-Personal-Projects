@@ -117,7 +117,7 @@ contains "profile help names link" "link" -- profile --help
 contains "check help names --profile" "--profile" -- check --help
 contains "check help names --all" "--all" -- check --help
 
-contains "version string" "wakedeck-cli 1.4.0" -- --version
+contains "version string" "wakedeck-cli 1.4.1" -- --version
 contains "help lists check" "check" -- --help
 contains "help lists connect" "connect" -- --help
 contains "help lists profile" "profile" -- --help
