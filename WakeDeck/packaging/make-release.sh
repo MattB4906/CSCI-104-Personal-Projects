@@ -59,10 +59,10 @@ rm -rf "$BUILD_DIR/build"
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$QT_DIR" -DQt6_DIR="$QT_DIR/lib/cmake/Qt6" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_MACOS" -DCMAKE_OSX_ARCHITECTURES="$ARCHS" >/dev/null
-nice -n 19 "$CMAKE" --build "$BUILD_DIR/build" --parallel 2
+"$CMAKE" --build "$BUILD_DIR/build" --parallel
 
 step "Run every test against this build"
-(cd "$BUILD_DIR/build" && nice -n 19 "$CTEST" --output-on-failure)
+(cd "$BUILD_DIR/build" && "$CTEST" --output-on-failure)
 
 VERSION=$(plutil -extract CFBundleShortVersionString raw "$BUILD_DIR/build/WakeDeck.app/Contents/Info.plist")
 STAGE="$BUILD_DIR/stage"
